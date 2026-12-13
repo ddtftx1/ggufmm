@@ -25,7 +25,8 @@ from pathlib import Path
 
 from .logs import get_logger
 from .models import CatalogFile
-from .paths import UnsafePathError, target_path
+from .layout import NameIndex, target_path
+from .paths import UnsafePathError
 
 log = get_logger("library")
 
@@ -74,8 +75,11 @@ class LocalLibrary:
     每次 lookup 会自动按需重建索引（TTL 内复用）。
     """
 
-    def __init__(self, model_dir: Path) -> None:
+    def __init__(self, model_dir: Path,
+                 names: NameIndex | None = None) -> None:
         self.model_dir = Path(model_dir)
+        #: 文件名索引，判定平铺路径是否需要 owner 前缀
+        self.names = names or NameIndex()
         self._by_name: dict[str, list[Path]] = {}
         self._built_at = 0.0
         self._file_count = 0
@@ -134,9 +138,12 @@ class LocalLibrary:
         """查找 catalog 文件在本地是否存在。找不到返回 None。"""
         self.ensure_fresh()
 
-        # A. 规范路径
+        # A. 规范（平铺）路径
+        name0 = f.file_name or Path(f.path).name
+        collide = self.names.collides(repo_id, name0, f.size)
         try:
-            canonical = target_path(self.model_dir, repo_id, f.path)
+            canonical = target_path(self.model_dir, repo_id, f.path,
+                                    file_name=name0, collide=collide)
             if canonical.is_file():
                 size = canonical.stat().st_size
                 if _size_ok(size, f.size):

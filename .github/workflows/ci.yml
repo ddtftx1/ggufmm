@@ -59,6 +59,9 @@ jobs:
       - name: 取消与残留清理测试
         run: python tests/test_cancel.py
 
+      - name: 平铺布局测试
+        run: python tests/test_layout.py
+
       - name: 离线 smoke test
         run: |
           export GGUFMM_CACHE_DIR="$RUNNER_TEMP/cache"

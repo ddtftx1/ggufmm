@@ -21,8 +21,8 @@ from .config import Config
 from .logs import get_logger
 from .models import KIND_GGUF, CatalogFile
 from .net import HttpClient, HttpError, disk_free_bytes, human_size
-from .paths import (UnsafePathError, llama_server_hint, part_path,
-                    target_path)
+from .layout import NameIndex, part_path, target_path
+from .paths import UnsafePathError, llama_server_hint
 from .verify import verify_file
 
 log = get_logger("download")
@@ -101,23 +101,30 @@ class DownloadReport:
 class Downloader:
     def __init__(self, cfg: Config, http: HttpClient | None = None,
                  verify_mode: str | None = None,
-                 base_url: str = "https://hf-mirror.com") -> None:
+                 base_url: str = "https://hf-mirror.com",
+                 names: NameIndex | None = None) -> None:
         self.cfg = cfg
         self.http = http or HttpClient(cfg.user_agent, cfg.http_timeout, cfg.max_retries)
         self.verify_mode = verify_mode or cfg.verify_mode
         self.base_url = base_url
+        #: 文件名索引，用来判定是否需要加 owner 前缀消歧
+        self.names = names or NameIndex()
 
     # ------------------------------------------------------------- 单文件判断
-    def local_path(self, repo_id: str, file_path: str) -> Path | None:
+    def local_path(self, repo_id: str, file_path: str,
+                   file_name: str = "", size: int = 0) -> Path | None:
         try:
-            return target_path(self.cfg.model_dir, repo_id, file_path)
+            name = file_name or Path(str(file_path).replace("\\", "/")).name
+            collide = self.names.collides(repo_id, name, size)
+            return target_path(self.cfg.model_dir, repo_id, file_path,
+                               file_name=name, collide=collide)
         except UnsafePathError as exc:
             log.warning("路径不安全，拒绝处理：%s/%s（%s）", repo_id, file_path, exc)
             return None
 
     def already_satisfied(self, repo_id: str, f: CatalogFile) -> tuple[bool, Path | None, str]:
         """返回 (是否已满足, 路径, 原因)。"""
-        dest = self.local_path(repo_id, f.path)
+        dest = self.local_path(repo_id, f.path, f.file_name, f.size)
         if dest is None:
             return False, None, "路径不安全"
         if not dest.exists():
@@ -299,12 +306,20 @@ def purge_partial(cfg: Config, repo_id: str, f: CatalogFile) -> tuple[bool, str]
 
     返回 (是否做了删除, 说明)。用于 Ctrl+C 之后确认清理。
     """
-    from .paths import UnsafePathError, part_path, target_path
+    from .layout import NameIndex, part_path, target_path
+    from .paths import UnsafePathError
+
+    names = NameIndex()
+    name = f.file_name or Path(f.path).name
+    collide = names.collides(repo_id, name, f.size)
 
     removed: list[str] = []
     for maker, root in ((part_path, cfg.incoming_dir), (target_path, cfg.model_dir)):
         try:
-            path = maker(root, repo_id, f.path)
+            if maker is part_path:
+                path = maker(root, repo_id, f.path)
+            else:
+                path = maker(root, repo_id, f.path, file_name=name, collide=collide)
         except UnsafePathError:
             continue
         if path.exists():
@@ -348,19 +363,24 @@ def cleanup_incomplete(cfg: Config) -> tuple[int, int]:
 
 
 def _prune_empty_dirs(start: Path, stop: Path) -> None:
-    """删除搬空后的临时目录，但不清掉 stop 本身。"""
+    """自 start 向上删除空目录，到 stop 为止（stop 本身保留）。"""
     stop = stop.resolve()
     cur = start.resolve()
-    while cur != stop and cur.is_dir():
-        try:
-            next(cur.iterdir())
-            return
-        except StopIteration:
-            try:
-                cur.rmdir()
-            except OSError:
-                return
+    while cur != stop and stop in cur.parents:
+        if not cur.is_dir():
             cur = cur.parent
+            continue
+        try:
+            # 有内容就停
+            for _ in cur.iterdir():
+                return
+        except OSError:
+            return
+        try:
+            cur.rmdir()
+        except OSError:
+            return
+        cur = cur.parent
 
 
 def report_line(task: DownloadTask) -> str:

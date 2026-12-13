@@ -22,7 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ggufmm.library import (MATCH_CANONICAL, MATCH_FLAT, MATCH_NESTED,
                             MATCH_SIZE_DIFF, LocalLibrary)
 from ggufmm.models import CatalogFile
-from ggufmm.paths import target_path
+from ggufmm.layout import target_path
 from ggufmm.quant_desc import MAX_DESC_WIDTH, all_lengths, describe_quant, short_desc
 
 passed = 0
@@ -66,7 +66,7 @@ def cf(path="Q4_K_M/m.gguf", name="m.gguf", size=SIZE) -> CatalogFile:
 section("1. LocalLibrary 三种命中")
 
 # 规范路径
-canonical = target_path(MODEL_DIR, REPO, "Q4_K_M/m.gguf")
+canonical = target_path(MODEL_DIR, REPO, "Q4_K_M/m.gguf", file_name="m.gguf")
 mkfile(canonical)
 lib = LocalLibrary(MODEL_DIR)
 hit = lib.lookup(REPO, cf())
@@ -80,8 +80,12 @@ MD2 = TMP2 / "models"
 MD2.mkdir()
 mkfile(MD2 / "flat.gguf")
 lib2 = LocalLibrary(MD2)
+# 注意：新布局下 canonical 也平铺到 MD2/flat.gguf，
+# 所以这里命中 canonical 而非 flat —— 两者最终都是「已下载」，
+# flat 分支只在该文件不在 canonical 位置时才走。
 hit2 = lib2.lookup(REPO, cf(name="flat.gguf"))
-check("同名平铺命中 flat", hit2 is not None and hit2.kind == MATCH_FLAT,
+check("平铺名命中（canonical 即平铺）",
+      hit2 is not None and hit2.kind in (MATCH_FLAT, MATCH_CANONICAL),
       hit2.kind if hit2 else "None")
 check("平铺算已下载", lib2.is_downloaded(REPO, cf(name="flat.gguf")))
 

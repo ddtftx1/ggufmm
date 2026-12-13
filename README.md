@@ -263,18 +263,32 @@ ggufmm            # 或 ggufmm tui
 - `kind == "raw"` 的文件不做 magic 校验（它本来就不是 GGUF）
 - 跨文件系统 `os.replace` 失败时退化为「复制 + 重命名」
 
-落盘结构：
+落盘结构（**平铺，不套文件夹**）：
 
 ```
-~/model/
-├── unsloth__Qwen4-35B-A3B-GGUF/
-│   └── Q4_K_M/
-│       └── Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00003.gguf
-└── .incomplete/                     ← 未完成的下载在这里
+~/models/
+├── qwen2.5-0.5b-instruct-q4_k_m.gguf          ← 直接躺在这一层
+├── gemma-2b.Q4_K_M.gguf
+├── Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00003.gguf
+└── .incomplete/                               ← 点目录，ls 默认看不见
     └── unsloth__Qwen4-35B-A3B-GGUF/
         └── Q4_K_M/
             └── ....part
 ```
+
+正式文件直接放在 `model_dir` 根下，没有 `owner__repo` 子目录。
+
+**重名处理**：catalog 里 9937 个文件中有 747 个文件名重复，但其中 278 个
+大小完全一致（同一文件放在多个镜像仓库），这类共用原名不会丢东西。
+只有 469 个「同名且大小不同」才真的会互相覆盖，它们会加 owner 前缀：
+
+```
+Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf        ← 89%，干净原名
+huihui-ai__Qwen4-35B-A3B-UD-IQ2_XXS-00001-...gguf   ← 10%，真冲突才加
+```
+
+未完成的 `.part` 仍然留在 `.incomplete/`（点开头，`ls` 不显示），
+这样半截文件不会和正式模型混在一起。
 
 ---
 
@@ -360,7 +374,7 @@ ggufmm cleanup --yes
 配置文件查找顺序：`$XDG_CONFIG_HOME/ggufmm/config.toml` → `config.json` → 当前目录 `config.toml`
 
 ```toml
-model_dir = "~/model"
+model_dir = "~/models"
 cache_dir = "~/.cache/ggufmm"
 
 catalog_url = "https://github.com/ddtftx1/gguf-catalog/releases/latest/download/catalog.json"
@@ -443,9 +457,10 @@ python3 tests/test_e2e_local.py    # 28 项：本地 HTTP 服务，断流续传 
 python3 tests/test_tui.py          # 40 项：状态机 + 4 种尺寸真 curses 渲染（pty）
 python3 tests/test_library.py      # 27 项：本地已下载检测 / 量化描述长度
 python3 tests/test_cancel.py       # 38 项：取消 / 残留清理 / 续传
+python3 tests/test_layout.py       # 26 项：平铺落盘 / 重名消歧 / 临时路径
 ```
 
-合计 193 项。
+合计 219 项。
 
 `tests/test_tui.py` 用的是真 pty —— curses 在管道里会阻塞，必须绑 pty 才能测。
 
@@ -467,11 +482,13 @@ ggufmm/
 │   ├── (download.py 内含取消与清理逻辑)
 │   ├── paths.py               路径清洗与穿越防护
 │   ├── query.py               过滤（CLI 与 TUI 共用）
+│   ├── layout.py              平铺落盘路径 / 重名消歧
 │   ├── library.py             本地已下载检测（三种命中 + 大小比对）
 │   ├── quant_desc.py          量化档位一句话说明
 │   ├── tui.py                 三级下钻 + 下载视图
 │   ├── tui_draw.py            宽度计算 / 进度条 / 面包屑
 │   └── data/seed_catalog.json 内置种子（15 家族 / 38 模型 / 149 文件）
+├── tools/lmarun               启动整模型（llama.cpp 封装）
 ├── scripts/
 │   ├── install.sh             安装/卸载启动器
 │   └── make_seed.py           从完整 catalog 生成种子

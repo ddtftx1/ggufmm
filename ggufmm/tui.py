@@ -31,6 +31,7 @@ from .download import (Downloader, DownloadTask, STATUS_CANCELLED,
                        STATUS_VERIFIED)
 from .logs import get_logger
 from .models import Catalog, CatalogFile, CatalogModel
+from .layout import index_for
 from .library import LocalLibrary
 from .query import Filter, list_families, list_models, model_quants
 from .quant_desc import short_desc
@@ -102,6 +103,7 @@ class App:
 
         self.store = CatalogStore(cfg)
         #: 本地模型库，用来判断「这个文件是不是已经下过了」
+        #: names 索引要等 catalog 加载后才能建，见 load_catalog()
         self.library = LocalLibrary(cfg.model_dir)
         self.fetch: FetchResult | None = None
         self.status = "正在加载 catalog…"
@@ -138,6 +140,9 @@ class App:
             self.fetch = self.store.load(force_refresh=self.force_refresh,
                                          offline=self.offline,
                                          on_status=self._on_status)
+            # catalog 到手后才能判定「哪些文件名跨仓库重复」
+            self.library.names = index_for(self.fetch.catalog)
+            self.library.invalidate()
             self.status = f"{self.fetch.origin_label} · {self.fetch.detail}"
         except CatalogError as exc:
             self.fatal = str(exc)
@@ -330,7 +335,7 @@ class App:
         self.job_thread.start()
 
     def _worker(self, job: DownloadJob) -> None:
-        dl = Downloader(self.cfg)
+        dl = Downloader(self.cfg, names=self.library.names)
 
         def on_progress(task: DownloadTask) -> None:
             self.job_q.put(("progress", task))

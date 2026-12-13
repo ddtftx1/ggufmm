@@ -1,0 +1,206 @@
+#!/data/data/com.termux/files/usr/bin/bash
+# lmarun —— 启动 llama.cpp 模型
+#
+# 用法：
+#   lmarun                       交互式列模型，输序号启动
+#   lmarun -l                    只列模型
+#   lmarun -m qwen2.5            关键词模糊匹配后启动
+#   lmarun /path/to/model.gguf   直接指定路径
+#   lmarun -S                    起 HTTP 服务（llama-server）
+#   lmarun -h                    看全部参数
+#
+# 设计要点：
+#   1. 默认模型目录 ~/models（与 ggufmm 一致），可用 LMARUN_DIR 覆盖
+#   2. 模糊匹配到唯一结果直接启动，多个结果让你选
+#   3. 多分片 GGUF（-00002-of-00003）自动过滤，只启动第一片
+#   4. 不传 --chat-template —— 新版 llama.cpp 从模型元数据自动读取，
+#      手动传名字（如 "chatml"）反而会报错，它要的是 Jinja 模板
+#   5. 不传 -cnv —— 新版默认就是对话模式，该标志已移除
+
+set -u
+
+# ---------------------------------------------------------------- 默认配置
+LLAMA_BIN_DIR="${LLAMA_BIN_DIR:-$HOME/llama-cpp/build/bin}"
+MODEL_DIR="${LMARUN_DIR:-$HOME/models}"
+
+THREADS="${LMARUN_THREADS:-$(nproc 2>/dev/null || echo 4)}"
+CTX="${LMARUN_CTX:-4096}"
+NGL="${LMARUN_NGL:-0}"
+TEMP="${LMARUN_TEMP:-0.7}"
+PORT="${LMARUN_PORT:-8080}"
+
+MODEL_ARG=""
+LIST_ONLY=0
+SERVER_MODE=0
+
+usage() {
+    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
+}
+
+# ---------------------------------------------------------------- 解析参数
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -m|--model)   MODEL_ARG="${2:-}"; shift 2 ;;
+        -l|--list)    LIST_ONLY=1; shift ;;
+        -S|--server)  SERVER_MODE=1; shift ;;
+        -c|--ctx)     CTX="${2:-4096}"; shift 2 ;;
+        -t|--threads) THREADS="${2:-4}"; shift 2 ;;
+        -ngl)         NGL="${2:-0}"; shift 2 ;;
+        --temp)       TEMP="${2:-0.7}"; shift 2 ;;
+        -p|--port)    PORT="${2:-8080}"; shift 2 ;;
+        -h|--help)    usage; exit 0 ;;
+        --)           shift; MODEL_ARG="${1:-}"; shift || true ;;
+        -*)           echo "未知参数：$1（-h 看用法）" >&2; exit 2 ;;
+        *)            MODEL_ARG="$1"; shift ;;
+    esac
+done
+
+# ---------------------------------------------------------------- 环境检查
+[ -d "$LLAMA_BIN_DIR" ] || {
+    echo "找不到 llama.cpp 二进制目录：$LLAMA_BIN_DIR" >&2
+    echo "用 LLAMA_BIN_DIR=/path/to/bin 指定" >&2
+    exit 127
+}
+
+if [ "$SERVER_MODE" = 1 ]; then
+    BIN="$LLAMA_BIN_DIR/llama-server"
+else
+    BIN="$LLAMA_BIN_DIR/llama-cli"
+fi
+
+[ -x "$BIN" ] || {
+    echo "二进制不存在或不可执行：$BIN" >&2
+    exit 127
+}
+
+[ -d "$MODEL_DIR" ] || {
+    echo "模型目录不存在：$MODEL_DIR" >&2
+    echo "用 LMARUN_DIR=/path/to/models 指定" >&2
+    exit 1
+}
+
+# ---------------------------------------------------------------- 枚举
+# 跳过后续分片：xxx-00002-of-00003.gguf 这类
+list_models() {
+    find "$MODEL_DIR" -maxdepth 2 -name '*.gguf' -type f 2>/dev/null \
+        | grep -vE -- '-000[2-9][0-9]*-of-' \
+        | LC_ALL=C sort
+}
+
+show_list() {
+    local n=0 f sz
+    echo "模型目录：$MODEL_DIR"
+    echo
+    while IFS= read -r f; do
+        [ -z "$f" ] && continue
+        n=$((n + 1))
+        sz=$(du -h "$f" 2>/dev/null | cut -f1)
+        tag=""
+        case "$(basename "$f" | tr '[:upper:]' '[:lower:]')" in
+            *vad*|*whisper*|*embed*|*rerank*) tag="  (非对话模型)" ;;
+        esac
+        printf '  %2d) %-52s %s%s\n' "$n" "$(basename "$f")" "$sz" "$tag"
+    done < <(list_models)
+    [ "$n" = 0 ] && echo "  （没有 .gguf 文件）"
+    echo
+    echo "共 $n 个"
+}
+
+if [ "$LIST_ONLY" = 1 ]; then
+    show_list
+    exit 0
+fi
+
+# ---------------------------------------------------------------- 选模型
+MODEL=""
+
+if [ -n "$MODEL_ARG" ] && [ -f "$MODEL_ARG" ]; then
+    MODEL="$MODEL_ARG"
+
+elif [ -n "$MODEL_ARG" ]; then
+    mapfile -t MATCHES < <(list_models | grep -i -- "$MODEL_ARG" || true)
+
+    case "${#MATCHES[@]}" in
+        0)
+            echo "没有匹配「$MODEL_ARG」的模型。" >&2
+            echo >&2
+            show_list >&2
+            exit 1
+            ;;
+        1)
+            MODEL="${MATCHES[0]}"
+            ;;
+        *)
+            echo "「$MODEL_ARG」匹配到 ${#MATCHES[@]} 个："
+            echo
+            i=0
+            for m in "${MATCHES[@]}"; do
+                i=$((i + 1))
+                printf '  %2d) %s\n' "$i" "$(basename "$m")"
+            done
+            echo
+            printf '输入序号（回车取消）：'
+            read -r choice
+            if ! [[ "${choice:-}" =~ ^[0-9]+$ ]] \
+               || [ "$choice" -lt 1 ] || [ "$choice" -gt "${#MATCHES[@]}" ]; then
+                echo "已取消。"
+                exit 1
+            fi
+            MODEL="${MATCHES[$((choice - 1))]}"
+            ;;
+    esac
+
+else
+    show_list
+    echo
+    printf '输入序号启动（回车取消）：'
+    read -r choice
+    if ! [[ "${choice:-}" =~ ^[0-9]+$ ]]; then
+        echo "已取消。"
+        exit 1
+    fi
+    MODEL=$(list_models | sed -n "${choice}p")
+    if [ -z "$MODEL" ]; then
+        echo "序号超出范围。"
+        exit 1
+    fi
+fi
+
+[ -f "$MODEL" ] || {
+    echo "模型文件不存在：$MODEL" >&2
+    exit 1
+}
+
+# ---------------------------------------------------------------- 组装参数
+ARGS=(-m "$MODEL" -c "$CTX" -t "$THREADS" --temp "$TEMP")
+[ "$NGL" != 0 ] && ARGS+=(-ngl "$NGL")
+
+if [ "$SERVER_MODE" = 1 ]; then
+    ARGS+=(--host 127.0.0.1 --port "$PORT")
+fi
+
+# 额外参数透传：LMARUN_EXTRA="-fa --no-mmap"
+if [ -n "${LMARUN_EXTRA:-}" ]; then
+    # shellcheck disable=SC2206
+    ARGS+=($LMARUN_EXTRA)
+fi
+
+# ---------------------------------------------------------------- 启动
+echo
+echo "  模型    $(basename "$MODEL")"
+echo "  大小    $(du -h "$MODEL" 2>/dev/null | cut -f1)"
+echo "  线程    $THREADS"
+echo "  上下文  $CTX"
+[ "$NGL" != 0 ] && echo "  GPU层   $NGL"
+if [ "$SERVER_MODE" = 1 ]; then
+    echo "  模式    llama-server  http://127.0.0.1:$PORT"
+    echo
+    echo "  Ctrl+C 停止服务"
+else
+    echo "  模式    llama-cli（对话）"
+    echo
+    echo "  输入 /exit 或 Ctrl+C 退出"
+fi
+echo
+
+exec "$BIN" "${ARGS[@]}"

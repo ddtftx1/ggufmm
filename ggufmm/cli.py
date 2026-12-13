@@ -21,6 +21,7 @@ from . import __version__
 from .catalog_store import CatalogError, CatalogStore
 from .config import CONFIG_EXAMPLE, Config, load_config
 from .download import Downloader, report_line
+from .layout import index_for
 from .library import LocalLibrary
 from .logs import get_logger, setup_logging
 from .quant_desc import short_desc
@@ -99,7 +100,7 @@ def cmd_list(args, cfg: Config) -> int:
             print("  （没有可用量化）")
             return 0
 
-        lib = LocalLibrary(cfg.model_dir)
+        lib = LocalLibrary(cfg.model_dir, names=index_for(cat))
         # 按显示宽度对齐：中文占 2 列，f-string 的 :<N 按字符数算会歪
         qw, dw = 12, 18
         print(_pad("量化", qw) + _pad("说明", dw)
@@ -221,7 +222,13 @@ def cmd_get(args, cfg: Config) -> int:
     targets = _resolve_targets(args, cfg)
 
     # 本地已有的一律先剔除，避免重复下载
-    lib = LocalLibrary(cfg.model_dir)
+    # 先取 catalog 才能建名字索引（判定平铺路径是否需要 owner 前缀）
+    try:
+        _cat = _load(args, cfg).catalog
+    except SystemExit:
+        _cat = None
+    _names = index_for(_cat) if _cat is not None else None
+    lib = LocalLibrary(cfg.model_dir, names=_names)
     pending = []
     for repo, f in targets:
         hit = lib.lookup(repo, f)
@@ -282,7 +289,7 @@ def cmd_get(args, cfg: Config) -> int:
     except (ValueError, OSError):
         old_handler = None
 
-    dl = Downloader(cfg)
+    dl = Downloader(cfg, names=_names)
     print()
     interrupted = False
     report = None

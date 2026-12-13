@@ -272,7 +272,7 @@ check("Range 起点等于已下字节",
       bool(RANGE_HITS) and RANGE_HITS[0] == f"bytes={resumed_at}-",
       f"{RANGE_HITS[:1]} 期望 bytes={resumed_at}-")
 
-final7 = cfg7.model_dir / "test__repo" / FPATH
+final7 = cfg7.model_dir / Path(FPATH).name      # 平铺
 check("最终文件存在", final7.exists())
 check("内容完整", final7.read_bytes() == PAYLOAD if final7.exists() else False)
 
