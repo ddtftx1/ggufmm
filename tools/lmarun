@@ -31,17 +31,19 @@ CONF_PATH = Path(os.environ.get("LMARUN_CONF",
 
 NON_CHAT_HINT = ("vad", "whisper", "embed", "rerank", "bge", "clip")
 
-#: 上下文候选。手机上 8192 已经相当吃力，默认取最低档，
-#: 需要长对话时再手动往上调。
-CTX_STEPS = [512, 1024, 2048, 4096, 8192]
-#: 单次输出上限候选。默认给一个小值，避免一口气生成几千 token 把机器拖死。
-PREDICT_STEPS = [64, 128, 256, 512, 1024, -1]
-#: 核心数候选。**硬上限 4** —— 手机是大小核混排，8 核全开会让调度器
-#: 把任务塞满所有核，前台 UI 和输入法直接抢不到 CPU，表现就是整机卡死、
-#: 输入法进程被 LMK 杀掉。这不是理论风险，是实测过的。
-THREAD_STEPS = [1, 2, 3, 4]
-#: 无论用户怎么填，实际传给 llama 的线程数不会超过这个值。
-THREADS_HARD_MAX = 4
+#: 上下文候选。手机、PC、服务器通吃，只列常用档。
+#: 需要非常规值（比如 6144）时用 --ctx 直接给数字，不受这个列表限制。
+CTX_STEPS = [512, 1024, 2048, 4096, 8192, 16384, 32768]
+#: 单次输出上限候选。-1 = 不限，放在最后（想清楚再选）。
+PREDICT_STEPS = [64, 128, 256, 512, 1024, 2048, 4096, 8192, -1]
+#: 核心数候选的**种子集合**。
+#: 实际可选项 = 本集合 ∩ (1..本机核数) —— 8 核设备能选到 8，
+#: 16 核主机能选到 16，上限跟着设备走，不写死。
+THREAD_STEPS = [1, 2, 3, 4, 6, 8, 10, 12, 16, 24, 32]
+#: 纯粹的笔误兜底，不是性能建议。
+#: 正常范围由本机核数决定（见 thread_steps / max_threads）；
+#: 这个值只用来挡住「配置文件被手改成 9999」这类明显错误。
+THREADS_SANITY_MAX = 256
 
 
 # ---------------------------------------------------------------- 模型发现
@@ -98,8 +100,8 @@ class ModelConf:
     #: 默认 256 token 上限。不设上限等于让模型自由发挥，
     #: 一旦它进入复读或长篇模式，CPU 会长时间满载，整机就没法用了。
     predict: int = 256
-    #: 默认 4 核且永不超过 THREADS_HARD_MAX
-    threads: int = 4
+    #: 0 = 用 default_threads()。上限是本机核数，用户可自由上调到跑满。
+    threads: int = 0
     temp: float = 0.7
     extra: str = ""
     #: 启动后自动发送的首句；空 = 不发
@@ -150,10 +152,30 @@ def save_confs(confs: dict[str, ModelConf]) -> None:
 
 
 def cpu_total() -> int:
+    """本机可用核数。"""
     try:
         return len(os.sched_getaffinity(0))
     except AttributeError:
         return os.cpu_count() or 4
+
+
+def max_threads() -> int:
+    """可选的线程数上限 = 本机核数。
+
+    不写死常数：8 核手机能到 8，16 核 PC 能到 16，
+    128 核服务器也能到 128（这个函数不会拦它）。
+    """
+    return max(1, cpu_total())
+
+
+def default_threads() -> int:
+    """默认线程数：**偏保守**，取核数与 4 的较小值。
+
+    默认保守的理由是「第一次打开就能用、不会把机器拖死」；
+    想要跑满核心的用户可以自己调上去（上限是本机核数）。
+    默认值和上限是两件事，不该混为一谈。
+    """
+    return max(1, min(cpu_total(), 4))
 
 
 # ---------------------------------------------------------------- 组装命令
@@ -289,8 +311,10 @@ def _inject_first_prompt(argv: list[str], first: str) -> int:
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
 
-                # 首次出现 "> " 提示符即注入；只做一次
-                if not sent and (b"\n> " in buf or buf.endswith(b"> ")):
+                # 首次出现 "> " 提示符即注入；只做一次。
+                # first 为空时不注入，纯守护模式（用户自己打字）。
+                if (not sent and first
+                        and (b"\n> " in buf or buf.endswith(b"> "))):
                     time.sleep(0.15)
                     os.write(fd, (first.replace("\n", " ") + "\n").encode())
                     sent = True
@@ -356,11 +380,11 @@ def compose_args(binary: Path, model: Path, conf: ModelConf,
     与 build_args 分开，是因为「二进制在不在」和「参数对不对」是两件事。
     混在一起会让参数逻辑没法脱离真实环境验证。
     """
-    # 线程数硬上限：不管配置里写了什么，都不许超过 THREADS_HARD_MAX。
-    # 这道闸门是给「配置文件被手改成 16」这种情况兜底的——
-    # 让它最多卡，而不是直接把整机拖死。
-    threads = conf.threads or THREADS_HARD_MAX
-    threads = max(1, min(threads, THREADS_HARD_MAX))
+    # 线程数钳制：上界是**本机核数**，不是写死的常数。
+    # 8 核设备上 min(8, cap) 就是 8，16 核主机能到 16。
+    # 同时挡住超大笔误（配置文件被改成 9999）。
+    threads = conf.threads or default_threads()
+    threads = max(1, min(threads, max_threads(), THREADS_SANITY_MAX))
 
     args = [str(binary), "-m", str(model),
             "-c", str(conf.ctx),
@@ -398,6 +422,7 @@ HELP = [
     ("←→ / h l", "调整当前参数的取值"),
     ("Enter", "选中模型 / 确认编辑"),
     ("1 2 3 4", "直接跳到 上下文 / 输出上限 / 核心数 / 温度"),
+    ("Enter(数值项)", "手输任意值，不受候选档限制"),
     ("p", "编辑首句（启动后自动发送）"),
     ("e", "编辑额外参数（原样透传给 llama）"),
     ("s", "切换 llama-cli / llama-server"),
@@ -412,6 +437,7 @@ PAGE_LIST = "list"      # 模型列表
 PAGE_CONF = "conf"      # 参数设置
 PAGE_PROMPT = "prompt"  # 编辑首句
 PAGE_EXTRA = "extra"    # 编辑额外参数
+PAGE_VALUE = "value"    # 手动输入数值（上下文/输出上限/核心数）
 
 
 @dataclass(slots=True)
@@ -436,6 +462,7 @@ class App:
     server: bool = False
     port: int = 8080
     buf: str = ""             # 编辑缓冲区
+    value_idx: int = 0        # 手输数值时对应哪一项（0=ctx 1=predict 2=threads）
     status: str = ""
     show_help: bool = False
     quit: bool = False
@@ -553,9 +580,19 @@ def _step(cur, steps, delta: int) -> int:
 
 
 def thread_steps() -> list[int]:
-    """核心候选。永远不超过 THREADS_HARD_MAX。"""
-    n = min(cpu_total(), THREADS_HARD_MAX)
-    return [t for t in THREAD_STEPS if t <= n] or [1]
+    """核心候选：THREAD_STEPS ∩ (1..本机核数)。
+
+    8 核设备 → [1,2,3,4,6,8]；4 核设备 → [1,2,3,4]。
+    如果本机核数不在种子集合里（比如 6 核），把它自己补进去，
+    保证「跑满全部核心」这个选项总是可选。
+    """
+    n = max_threads()
+    steps = sorted({t for t in THREAD_STEPS if t <= n})
+    if not steps:
+        steps = [1]
+    if steps[-1] != n:
+        steps.append(n)
+    return steps
 
 
 def draw_conf(scr, h: int, w: int, app: App) -> None:
@@ -569,8 +606,8 @@ def draw_conf(scr, h: int, w: int, app: App) -> None:
         ("上下文", str(conf.ctx), "512~8192，越大越吃内存"),
         ("单次输出上限", "不限" if conf.predict <= 0 else str(conf.predict),
          "默认 256，防止长篇生成拖死机器"),
-        ("核心数", str(min(conf.threads or THREADS_HARD_MAX, THREADS_HARD_MAX)),
-         f"最多 {THREADS_HARD_MAX} 核，再多会卡死整机"),
+        ("核心数", str(min(conf.threads or default_threads(), max_threads())),
+         f"本机 {cpu_total()} 核，可调到跑满"),
         ("温度", f"{conf.temp:g}", "越低越稳，0.7 常用"),
     ]
     name_w, val_w = 14, 8
@@ -613,7 +650,7 @@ def draw_conf(scr, h: int, w: int, app: App) -> None:
              curses.A_BOLD)
 
     _add(scr, h - 1, 0,
-         _padl(" ↑↓移动 ←→调整 Enter编辑 g启动 s模式 ?帮助 q返回", usable),
+         _padl(" ↑↓移动 ←→调档 Enter手输 g启动 s模式 ?帮助 q返回", usable),
          usable, curses.A_REVERSE)
 
 
@@ -696,6 +733,16 @@ def draw(scr, app: App) -> None:
     elif app.page == PAGE_EXTRA:
         draw_edit(scr, h, w, app, "额外参数 · 原样透传给 llama",
                   "例如 --top-k 40 --repeat-penalty 1.1")
+    elif app.page == PAGE_VALUE:
+        titles = {0: "上下文大小", 1: "单次输出上限", 2: "核心数"}
+        hints = {
+            0: "token 数，例如 2048 / 4096 / 6144 / 32768；越大越吃内存",
+            1: "token 数，-1 表示不限制；例如 256 / 1024 / 4096",
+            2: "线程数，上限是本机核数（本机 %d 核）" % cpu_total(),
+        }
+        idx = getattr(app, "value_idx", 0)
+        draw_edit(scr, h, w, app, titles.get(idx, "输入数值"),
+                  hints.get(idx, ""))
 
     try:
         scr.refresh()
@@ -731,7 +778,7 @@ def handle(scr, app: App, wch) -> None:
         handle_list(scr, app, ch)
     elif app.page == PAGE_CONF:
         handle_conf(scr, app, ch)
-    elif app.page in (PAGE_PROMPT, PAGE_EXTRA):
+    elif app.page in (PAGE_PROMPT, PAGE_EXTRA, PAGE_VALUE):
         handle_edit(app, wch)
 
 
@@ -794,7 +841,12 @@ def handle_conf(scr, app: App, ch: int) -> None:
         elif app.conf_cursor == 6:
             app.server = not app.server
         else:
-            adjust(conf, app.conf_cursor, +1, app)
+            # 数值项按 Enter 进「手输」页：候选档只是快捷方式，
+            # 想填任意值（比如 6144 / 12 核）不该被列表卡住。
+            app.value_idx = app.conf_cursor
+            cur = {0: conf.ctx, 1: conf.predict, 2: conf.threads}[app.conf_cursor]
+            app.buf = "" if app.conf_cursor == 2 and not cur else str(cur)
+            app.page = PAGE_VALUE
     elif ch == ord("p"):
         app.buf = conf.first_prompt
         app.page = PAGE_PROMPT
@@ -832,17 +884,52 @@ def save_confs_on_change(app: App) -> None:
     save_confs(app.confs)
 
 
+def apply_value(conf: ModelConf, idx: int, text: str) -> str:
+    """把手输的文本写进配置，返回给用户的状态提示。
+
+    原则：**不是拒绝，而是夹到合法边界并告知**。
+    手输 9999 核就夹到本机核数并说明；手输 0 就夹到 1。
+    """
+    try:
+        val = int(text)
+    except (TypeError, ValueError):
+        return "不是整数，已忽略"
+
+    if idx == 0:
+        lo, hi = 128, 1_048_576
+        v = max(lo, min(val, hi))
+        conf.ctx = v
+        return "上下文 = %d" % v + ("（已夹到 %d）" % hi if val > hi else "")
+    if idx == 1:
+        # -1 = 不限，其余至少 1
+        v = -1 if val < 0 else min(val, 1_048_576)
+        conf.predict = v
+        return "输出上限 = " + ("不限" if v < 0 else str(v))
+
+    # 核数：上界是本机核数
+    cap = max_threads()
+    v = max(1, min(val, cap))
+    conf.threads = v
+    if val > cap:
+        return "核心数 = %d（本机只有 %d 核，已夹紧）" % (v, cap)
+    return "核心数 = %d" % v
+
+
 def handle_edit(app: App, wch) -> None:
     ch = _as_int(wch)
     if ch in (10, 13, curses.KEY_ENTER):
         conf = app.conf_for(app.model)
         if app.page == PAGE_PROMPT:
             conf.first_prompt = app.buf.strip()
-        else:
+            app.status = "已保存"
+        elif app.page == PAGE_EXTRA:
             conf.extra = app.buf.strip()
+            app.status = "已保存"
+        else:
+            app.status = apply_value(conf, getattr(app, "value_idx", 0),
+                                     app.buf.strip())
         save_confs(app.confs)
         app.page = PAGE_CONF
-        app.status = "已保存"
     elif ch == 27:                       # Esc
         app.page = PAGE_CONF
         app.status = "已取消"
@@ -999,21 +1086,23 @@ def main_cli(argv: list[str]) -> int:
 
 
 def exec_launch(argv: list[str], first: str = "", server: bool = False) -> int:
-    """真的把 llama 跑起来。有首句且是对话模式时，用 pty 注入。"""
+    """启动 llama。
+
+    无论有没有首句，都走 pty 守护（_inject_first_prompt 的 first 可传空）。
+    **不用 os.execv** —— execv 会把本进程替换掉，之后再没有任何代码能执行，
+    用户 Ctrl+C 或异常退出时就没人清理了。实测过：execv 模式下 Ctrl+C
+    会留下 llama-cli 进程占满 CPU。
+    """
     print("· " + " ".join(argv))
     if first:
         print(f"· 首句：{first}")
     print()
 
-    if first and not server:
-        return _inject_first_prompt(argv, first)
-
-    try:
-        os.execv(argv[0], argv)
-    except OSError as exc:
-        print(f"启动失败：{exc}", file=sys.stderr)
+    if not Path(argv[0]).exists():
+        print("启动失败：可执行文件不存在 %s" % argv[0], file=sys.stderr)
         return 127
-    return 0
+
+    return _inject_first_prompt(argv, "" if server else first)
 
 
 def main() -> int:
