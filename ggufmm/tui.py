@@ -26,7 +26,8 @@ from typing import Callable
 
 from .catalog_store import CatalogError, CatalogStore, FetchResult
 from .config import Config
-from .download import (Downloader, DownloadTask, STATUS_FAILED, STATUS_SKIPPED,
+from .download import (Downloader, DownloadTask, STATUS_CANCELLED,
+                       STATUS_FAILED, STATUS_PENDING, STATUS_SKIPPED,
                        STATUS_VERIFIED)
 from .logs import get_logger
 from .models import Catalog, CatalogFile, CatalogModel
@@ -126,6 +127,10 @@ class App:
 
         self.show_help = False
         self.tick = 0
+        #: 取消下载后询问「是否删除残留」的中间态
+        self.confirm_purge = False
+        #: 记住被取消的任务，供清理确认使用
+        self.cancelled_tasks: list[DownloadTask] = []
 
     # ---------------------------------------------------------- catalog
     def load_catalog(self) -> None:
@@ -362,15 +367,81 @@ class App:
                 self.rebuild()
                 self.status = self._job_summary()
 
+                # 有被取消的任务 → 主动弹清理确认，
+                # 不能等用户按键才问，否则界面就卡在「下载结束」不动了
+                if any(t.status == STATUS_CANCELLED for t in self.job.tasks):
+                    self.ask_purge()
+
     def _job_summary(self) -> str:
         if not self.job:
             return ""
         tasks = self.job.tasks
+
+        # 四种状态分开统计。漏掉 cancelled 会导致「成功 0，失败 0」这种
+        # 什么都不显示的结果 —— 用户看不出到底发生了什么。
         ok = sum(1 for t in tasks if t.status in (STATUS_VERIFIED, STATUS_SKIPPED))
+        cancel = sum(1 for t in tasks if t.status == STATUS_CANCELLED)
         fail = sum(1 for t in tasks if t.status == STATUS_FAILED)
+        pending = sum(1 for t in tasks if t.status == STATUS_PENDING)
+
         if self.job.error:
             return f"下载线程出错：{self.job.error}"
-        return f"下载结束：成功 {ok}，失败 {fail}（共 {len(tasks)}）"
+
+        bits = [f"成功 {ok}"]
+        if cancel:
+            bits.append(f"已取消 {cancel}")
+        if fail:
+            bits.append(f"失败 {fail}")
+        if pending:
+            bits.append(f"未开始 {pending}")
+        bits.append(f"共 {len(tasks)}")
+
+        prefix = "下载已中断：" if cancel else "下载结束："
+        return prefix + "，".join(bits)
+
+    # ---------------------------------------------------------- 取消
+    def request_cancel(self) -> None:
+        """请求中断当前下载。worker 会在下一个 chunk 检查到并退出。"""
+        if not self.job or self.job.done:
+            self.status = "当前没有进行中的下载"
+            return
+        self.job.cancelled = True
+        self.status = "正在中断下载…"
+
+    def ask_purge(self) -> None:
+        """收集被取消的任务，进入「是否删除残留」确认态。"""
+        if not self.job:
+            return
+        self.cancelled_tasks = [t for t in self.job.tasks
+                                if t.status == STATUS_CANCELLED]
+        if not self.cancelled_tasks:
+            self.status = "没有需要清理的残留"
+            return
+        self.confirm_purge = True
+
+    def do_purge(self, delete: bool) -> None:
+        """按用户选择删除或保留 .part。"""
+        from .download import purge_partial
+
+        if not delete:
+            self.confirm_purge = False
+            self.status = "已保留 .part，下次可续传"
+            self.cancelled_tasks = []
+            return
+
+        removed = 0
+        freed = 0
+        for t in self.cancelled_tasks:
+            ok, msg = purge_partial(self.cfg, t.repo_id, t.file)
+            if ok:
+                removed += 1
+                freed += t.bytes_done
+            log.info("清理 %s：%s", t.file.file_name, msg)
+
+        self.confirm_purge = False
+        self.cancelled_tasks = []
+        self.library.invalidate()
+        self.status = f"已删除 {removed} 个残留文件（约 {human_size(freed)}）"
 
     # ---------------------------------------------------------- 搜索
     def apply_search(self) -> None:
@@ -408,6 +479,14 @@ def draw(stdscr: curses.window, app: App) -> None:
     h, w = stdscr.getmaxyx()
     if h < 8 or w < 24:
         _draw_too_small(stdscr, h, w)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
+    if app.confirm_purge:
+        _draw_confirm_purge(stdscr, h, w, app)
         try:
             stdscr.refresh()
         except curses.error:
@@ -485,7 +564,7 @@ def draw(stdscr: curses.window, app: App) -> None:
 
 def _key_hint(app: App) -> str:
     if app.job and not app.job.done:
-        return " 下载中…  Esc 取消 / q 退出后仍会续传"
+        return " 下载中…  Esc 中断下载  （中断后可选择删除残留）"
     if app.level == LEVEL_FILES:
         return " Enter下载 ←返回 Space标记 a全选 d下载 /搜索 ?帮助 q退出"
     return " Enter进入 ←返回 ↑↓移动 /搜索 d下载 r刷新 ?帮助 q退出"
@@ -572,6 +651,32 @@ def _draw_job(stdscr: curses.window, top: int, w: int, app: App, h: int) -> int:
     return top + 1
 
 
+def _draw_confirm_purge(stdscr: curses.window, h: int, w: int, app: App) -> None:
+    """下载被取消后，询问是否删除残留。"""
+    usable = w - 1
+    total = sum(t.bytes_done for t in app.cancelled_tasks)
+    n = len(app.cancelled_tasks)
+
+    _add(stdscr, 0, 0, pad("下载已中断", usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+    lines = [
+        "",
+        f"  已取消 {n} 个文件，残留约 {human_size(total)}",
+        "",
+        "  删除残留？",
+        f"    [y] 删除，释放 {human_size(total)} 空间",
+        "    [n] 保留，下次续传（推荐）",
+        "",
+        f"  位置：{app.cfg.incoming_dir}",
+    ]
+    for i, line in enumerate(lines, start=2):
+        if i >= h - 1:
+            break
+        _add(stdscr, i, 0, truncate(line, usable), usable)
+    _add(stdscr, h - 1, 0, pad(" y删除  n/Esc保留", usable), usable,
+         curses.A_REVERSE)
+
+
 def _draw_help(stdscr: curses.window, h: int, w: int) -> None:
     usable = w - 1
     _add(stdscr, 0, 0, pad("帮助", usable), usable,
@@ -606,7 +711,29 @@ def _draw_too_small(stdscr: curses.window, h: int, w: int) -> None:
 
 # ------------------------------------------------------------------ 事件循环
 def _handle_key(app: App, ch: int) -> bool:
-    """返回 False 表示退出。"""
+    """返回 False 表示退出。下载中的取消逻辑优先级最高。"""
+    # ---- 残留清理确认态 ----
+    if app.confirm_purge:
+        if ch in (ord("y"), ord("Y")):
+            app.do_purge(True)
+        elif ch in (ord("n"), ord("N"), 27):
+            app.do_purge(False)
+        # 其他键忽略，避免误触
+        return True
+
+    # ---- 下载进行中：Esc/q 都用于取消 ----
+    if app.job and not app.job.done:
+        if ch in (27, ord("q")):
+            app.request_cancel()
+            return True
+        # 取消请求已发出、等待 worker 退出时，允许再按 Esc 立即返回
+        if app.job.cancelled and ch in (27, ord("Q")):
+            return False
+        # 下载中不响应导航，防止状态错乱
+        if ch == ord("?"):
+            app.show_help = True
+        return True
+
     if app.show_help:
         app.show_help = False
         return True

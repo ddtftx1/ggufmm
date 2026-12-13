@@ -56,6 +56,9 @@ jobs:
       - name: 本地库与量化描述测试
         run: python tests/test_library.py
 
+      - name: 取消与残留清理测试
+        run: python tests/test_cancel.py
+
       - name: 离线 smoke test
         run: |
           export GGUFMM_CACHE_DIR="$RUNNER_TEMP/cache"

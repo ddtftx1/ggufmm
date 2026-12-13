@@ -266,15 +266,142 @@ def cmd_get(args, cfg: Config) -> int:
               file=sys.stderr)
         return 2
 
+    # ---- 下载：支持 Ctrl+C 优雅中断 ----
+    import signal
+    import threading
+
+    stop = threading.Event()
+    old_handler = None
+
+    def on_sigint(signum, frame):
+        stop.set()
+        raise KeyboardInterrupt
+
+    try:
+        old_handler = signal.signal(signal.SIGINT, on_sigint)
+    except (ValueError, OSError):
+        old_handler = None
+
     dl = Downloader(cfg)
     print()
-    report = dl.fetch_many(targets, progress=None)
+    interrupted = False
+    report = None
+    current_holder: list = []
 
-    for task in report.tasks:
-        print(report_line(task))
+    try:
+        # 逐个下载，以便记录「正在下哪个」，中断时知道要清哪个
+        from .download import DownloadReport, purge_partial
+
+        report = DownloadReport()
+        for repo, f in targets:
+            if stop.is_set():
+                break
+            current_holder.append((repo, f))
+            task = dl.fetch(repo, f, cancel=stop.is_set)
+            report.tasks.append(task)
+            current_holder.clear()
+            print(report_line(task), flush=True)
+    except KeyboardInterrupt:
+        interrupted = True
+        stop.set()
+    finally:
+        if old_handler is not None:
+            try:
+                signal.signal(signal.SIGINT, old_handler)
+            except (ValueError, OSError):
+                pass
+
+    if interrupted:
+        print("\n\n已中断下载。")
+        from .download import cleanup_incomplete, purge_partial
+
+        # 找出 .incomplete 下的残留
+        inc = cfg.incoming_dir
+        leftovers: list[Path] = []
+        freed = 0
+        if inc.is_dir():
+            for q in inc.rglob("*"):
+                if q.is_file():
+                    try:
+                        freed += q.stat().st_size
+                        leftovers.append(q)
+                    except OSError:
+                        pass
+
+        if not leftovers:
+            print("没有残留文件。")
+            return 130
+
+        print(f"残留 {len(leftovers)} 个文件，共 {human_size(freed)}：")
+        for q in leftovers[:5]:
+            print(f"  {q.relative_to(inc)}")
+        if len(leftovers) > 5:
+            print(f"  … 另有 {len(leftovers) - 5} 个")
+        print(f"位置：{inc}")
+
+        try:
+            ans = input("\n删除这些残留？[y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            ans = "n"
+
+        if ans in ("y", "yes"):
+            n, freed2 = cleanup_incomplete(cfg)
+            print(f"已删除 {n} 个文件，释放 {human_size(freed2)}。")
+        else:
+            print("已保留残留，下次运行会自动续传。")
+            print(f"如需清理：ggufmm cleanup --yes")
+        return 130
+
+    if report is None:
+        return 2
 
     print(f"\n{report.summary()}")
     return 0 if report.all_ok else 3
+
+
+# ---------------------------------------------------------------- cleanup
+def cmd_cleanup(args, cfg: Config) -> int:
+    """清理 .incomplete 目录里的所有残留。"""
+    from .download import cleanup_incomplete
+
+    inc = cfg.incoming_dir
+    files: list[Path] = []
+    total = 0
+    if inc.is_dir():
+        for q in inc.rglob("*"):
+            if q.is_file():
+                try:
+                    total += q.stat().st_size
+                    files.append(q)
+                except OSError:
+                    pass
+
+    if not files:
+        print(f"没有残留文件。\n  位置：{inc}")
+        return 0
+
+    print(f"残留 {len(files)} 个文件，共 {human_size(total)}：")
+    for q in files:
+        try:
+            print(f"  {human_size(q.stat().st_size):>10}  {q.relative_to(inc)}")
+        except OSError:
+            pass
+    print(f"\n位置：{inc}")
+
+    if not args.yes:
+        try:
+            ans = input("\n确认删除？[y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 1
+        if ans not in ("y", "yes"):
+            print("已取消。")
+            return 1
+
+    n, freed = cleanup_incomplete(cfg)
+    print(f"\n已删除 {n} 个文件，释放 {human_size(freed)}。")
+    return 0
 
 
 # ---------------------------------------------------------------- verify
@@ -476,6 +603,11 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--gguf-only", action="store_true")
     g.add_argument("--yes", "-y", action="store_true", help="跳过确认")
     g.set_defaults(func=cmd_get)
+
+    # cleanup
+    cl = sub.add_parser("cleanup", help="清理未完成的下载残留")
+    cl.add_argument("--yes", "-y", action="store_true", help="跳过确认")
+    cl.set_defaults(func=cmd_cleanup)
 
     # verify
     v = sub.add_parser("verify", help="校验本地文件")

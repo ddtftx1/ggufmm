@@ -109,6 +109,9 @@ ggufmm get --repo owner/name --file Q4_K_M/xxx.gguf --yes
 # 下载：某量化的全部文件
 ggufmm get --repo owner/name --quant Q4_K_M --yes
 
+# 清理未完成的下载残留
+ggufmm cleanup
+
 # 校验本地文件（strict 会算全量 sha256）
 ggufmm verify ~/model/owner__name/Q4_K_M/xxx.gguf --strict
 
@@ -275,6 +278,81 @@ ggufmm            # 或 ggufmm tui
 
 ---
 
+## 中断与清理
+
+### TUI
+
+下载过程中按 `Esc` 立即中断：
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ ggufmm · files         全部模型 › Qwen › Qwen4-35B › Q4_K_M   │
+├──────────────────────────────────────────────────────────────┤
+│ ● Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00003.gguf  16.5GiB  gguf │
+│ ○ Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00003.gguf  16.5GiB  gguf │
+├──────────────────────────────────────────────────────────────┤
+│ ⠹ [1/3] Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00003.gguf          │
+│ ██████████░░░░░░░░░░░░░░░░  38%  6.3GiB/16.5GiB  3.1MiB/s    │
+│ 下载中…  Esc 中断下载  （中断后可选择删除残留）                │
+└──────────────────────────────────────────────────────────────┘
+```
+
+中断后**自动**弹出询问，不需要再按键：
+
+```
+┌──────────────────────────────────────────────────────────────┐
+│ 下载已中断                                                    │
+│                                                              │
+│   已取消 1 个文件，残留约 6.3GiB                               │
+│                                                              │
+│   删除残留？                                                  │
+│      [y] 删除，释放 6.3GiB 空间                                │
+│      [n] 保留，下次续传（推荐）                                │
+│                                                              │
+│   位置：~/models/.incomplete                                  │
+│                                                              │
+│  y删除  n/Esc保留                                             │
+└──────────────────────────────────────────────────────────────┘
+```
+
+### CLI（Ctrl+C）
+
+```bash
+$ ggufmm get --repo owner/name --quant Q4_K_M --yes
+准备下载 3 个文件，共 33.0GiB
+  …
+^C
+
+已中断下载。
+残留 1 个文件，共 6.3GiB：
+  Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00003.gguf
+位置：/data/data/com.termux/files/home/models/.incomplete
+
+删除这些残留？[y/N] 
+```
+
+随时手动清理：
+
+```bash
+# 列出残留并询问
+ggufmm cleanup
+
+# 直接清掉
+ggufmm cleanup --yes
+```
+
+### 默认行为：保留而非删除
+
+中断、失败都**默认保留** `.part`，因为手机上几十 GB 的模型重下代价太高。
+
+- 中断 → 保留，下次 Range 续传从断点继续
+- 校验失败 → 保留，可排查后重试
+- 只有你明确选 `y` 才会删除
+
+删除只在你确认时发生，且只删你自己那次的残留，不碰 `.incomplete` 以外的任何东西。
+
+---
+
 ## 配置
 
 优先级：**默认值 < 配置文件 < 环境变量 < 命令行**
@@ -364,9 +442,10 @@ python3 tests/test_pure.py         # 60 项：数据模型 / 查询 / 导航 / �
 python3 tests/test_e2e_local.py    # 28 项：本地 HTTP 服务，断流续传 / 校验失败 / 磁盘预检
 python3 tests/test_tui.py          # 40 项：状态机 + 4 种尺寸真 curses 渲染（pty）
 python3 tests/test_library.py      # 27 项：本地已下载检测 / 量化描述长度
+python3 tests/test_cancel.py       # 38 项：取消 / 残留清理 / 续传
 ```
 
-合计 155 项。
+合计 193 项。
 
 `tests/test_tui.py` 用的是真 pty —— curses 在管道里会阻塞，必须绑 pty 才能测。
 
@@ -385,6 +464,7 @@ ggufmm/
 │   ├── net.py                 HTTP / Range 续传 / 429 退避
 │   ├── download.py            .part → 校验 → 原子落盘
 │   ├── verify.py              magic / size / sha256
+│   ├── (download.py 内含取消与清理逻辑)
 │   ├── paths.py               路径清洗与穿越防护
 │   ├── query.py               过滤（CLI 与 TUI 共用）
 │   ├── library.py             本地已下载检测（三种命中 + 大小比对）

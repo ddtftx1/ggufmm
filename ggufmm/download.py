@@ -34,6 +34,7 @@ STATUS_DOWNLOADING = "downloading"
 STATUS_SKIPPED = "skipped"
 STATUS_VERIFIED = "moved"
 STATUS_FAILED = "failed"
+STATUS_CANCELLED = "cancelled"
 
 
 def download_url(repo_id: str, file_path: str,
@@ -77,11 +78,24 @@ class DownloadReport:
         ok = sum(1 for t in self.tasks if t.status == STATUS_VERIFIED)
         skip = sum(1 for t in self.tasks if t.status == STATUS_SKIPPED)
         fail = sum(1 for t in self.tasks if t.status == STATUS_FAILED)
-        return f"完成 {ok}，已存在 {skip}，失败 {fail}（共 {len(self.tasks)}）"
+        cancel = sum(1 for t in self.tasks if t.status == STATUS_CANCELLED)
+        bits = [f"完成 {ok}"]
+        if skip:
+            bits.append(f"已存在 {skip}")
+        if cancel:
+            bits.append(f"已取消 {cancel}")
+        if fail:
+            bits.append(f"失败 {fail}")
+        bits.append(f"共 {len(self.tasks)}")
+        return "，".join(bits)
 
     @property
     def all_ok(self) -> bool:
         return all(t.status in (STATUS_VERIFIED, STATUS_SKIPPED) for t in self.tasks)
+
+    @property
+    def cancelled(self) -> bool:
+        return any(t.status == STATUS_CANCELLED for t in self.tasks)
 
 
 class Downloader:
@@ -128,7 +142,8 @@ class Downloader:
     # ------------------------------------------------------------- 主流程
     def fetch(self, repo_id: str, f: CatalogFile, *,
               progress: Callable[[DownloadTask], None] | None = None,
-              cancel: Callable[[], bool] | None = None) -> DownloadTask:
+              cancel: Callable[[], bool] | None = None,
+              purge_on_cancel: bool = False) -> DownloadTask:
         task = DownloadTask(repo_id=repo_id, file=f, bytes_total=f.size)
 
         def emit() -> None:
@@ -201,10 +216,29 @@ class Downloader:
                                     progress=on_bytes,
                                     cancel=cancel)
         except HttpError as exc:
+            task.elapsed = time.monotonic() - started
+            was_cancelled = (cancel is not None and cancel()) or "被取消" in str(exc)
+
+            if was_cancelled:
+                if purge_on_cancel and tmp.exists():
+                    size = tmp.stat().st_size
+                    try:
+                        tmp.unlink()
+                        _prune_empty_dirs(tmp.parent, self.cfg.incoming_dir)
+                        task.detail = f"已取消，删除残留 {human_size(size)}"
+                    except OSError as rm_err:
+                        task.detail = f"已取消，但残留删除失败：{rm_err}"
+                else:
+                    kept = human_size(tmp.stat().st_size) if tmp.exists() else ""
+                    task.detail = f"已取消，保留 .part（{kept}）可续传"
+                task.status = STATUS_CANCELLED
+                log.info("下载已取消：%s", task.detail)
+                emit()
+                return task
+
             task.status = STATUS_FAILED
             kept = tmp.exists()
             task.detail = f"下载失败：{exc}" + ("；已保留 .part 可续传" if kept else "")
-            task.elapsed = time.monotonic() - started
             log.warning(task.detail)
             emit()
             return task
@@ -247,14 +281,70 @@ class Downloader:
     # ------------------------------------------------------------- 批量
     def fetch_many(self, items: list[tuple[str, CatalogFile]], *,
                    progress: Callable[[DownloadTask], None] | None = None,
-                   cancel: Callable[[], bool] | None = None) -> DownloadReport:
+                   cancel: Callable[[], bool] | None = None,
+                   purge_on_cancel: bool = False) -> DownloadReport:
         report = DownloadReport()
         for repo_id, f in items:
             if cancel and cancel():
                 log.info("批量下载被取消")
                 break
-            report.tasks.append(self.fetch(repo_id, f, progress=progress, cancel=cancel))
+            report.tasks.append(self.fetch(repo_id, f, progress=progress,
+                                           cancel=cancel,
+                                           purge_on_cancel=purge_on_cancel))
         return report
+
+
+def purge_partial(cfg: Config, repo_id: str, f: CatalogFile) -> tuple[bool, str]:
+    """删除某个文件的 .part 与可能已落盘的成品。
+
+    返回 (是否做了删除, 说明)。用于 Ctrl+C 之后确认清理。
+    """
+    from .paths import UnsafePathError, part_path, target_path
+
+    removed: list[str] = []
+    for maker, root in ((part_path, cfg.incoming_dir), (target_path, cfg.model_dir)):
+        try:
+            path = maker(root, repo_id, f.path)
+        except UnsafePathError:
+            continue
+        if path.exists():
+            try:
+                size = path.stat().st_size
+                path.unlink()
+                removed.append(f"{path.name}（{human_size(size)}）")
+                if maker is part_path:
+                    _prune_empty_dirs(path.parent, cfg.incoming_dir)
+            except OSError:
+                pass
+    if removed:
+        return True, "已删除 " + "、".join(removed)
+    return False, "没有残留文件"
+
+
+def cleanup_incomplete(cfg: Config) -> tuple[int, int]:
+    """清空整个 .incomplete（含其中的空目录）。返回 (删除文件数, 释放字节数)。"""
+    import shutil as _shutil
+
+    root = cfg.incoming_dir
+    if not root.is_dir():
+        return 0, 0
+
+    count = 0
+    total = 0
+    for p in root.rglob("*"):
+        if p.is_file():
+            try:
+                total += p.stat().st_size
+                count += 1
+            except OSError:
+                pass
+
+    try:
+        _shutil.rmtree(root, ignore_errors=True)
+    except OSError:
+        pass
+    cfg.ensure_dirs()
+    return count, total
 
 
 def _prune_empty_dirs(start: Path, stop: Path) -> None:
@@ -278,6 +368,7 @@ def report_line(task: DownloadTask) -> str:
         STATUS_VERIFIED: "✓",
         STATUS_SKIPPED: "=",
         STATUS_FAILED: "✗",
+        STATUS_CANCELLED: "⊘",
         STATUS_DOWNLOADING: "…",
         STATUS_PENDING: "·",
     }.get(task.status, "?")
