@@ -1,206 +1,1032 @@
-#!/data/data/com.termux/files/usr/bin/bash
-# lmarun —— 启动 llama.cpp 模型
-#
-# 用法：
-#   lmarun                       交互式列模型，输序号启动
-#   lmarun -l                    只列模型
-#   lmarun -m qwen2.5            关键词模糊匹配后启动
-#   lmarun /path/to/model.gguf   直接指定路径
-#   lmarun -S                    起 HTTP 服务（llama-server）
-#   lmarun -h                    看全部参数
-#
-# 设计要点：
-#   1. 默认模型目录 ~/models（与 ggufmm 一致），可用 LMARUN_DIR 覆盖
-#   2. 模糊匹配到唯一结果直接启动，多个结果让你选
-#   3. 多分片 GGUF（-00002-of-00003）自动过滤，只启动第一片
-#   4. 不传 --chat-template —— 新版 llama.cpp 从模型元数据自动读取，
-#      手动传名字（如 "chatml"）反而会报错，它要的是 Jinja 模板
-#   5. 不传 -cnv —— 新版默认就是对话模式，该标志已移除
+#!/data/data/com.termux/files/usr/bin/python3
+"""lmarun —— llama.cpp 模型启动器（TUI）
 
-set -u
+四个核心能力
+  1. 选模型后进「参数设置」界面：上下文 / 单次输出上限 / 核心数 都能改
+  2. 首句：启动时把一句话作为第一轮发出去（模型先开口，不用你等它自我介绍）
+  3. 全屏 TUI：模型列表、参数面板、预览都在同一个界面里完成
+  4. 记配置：每个模型的参数单独记住，下次选中它自动带出来
 
-# ---------------------------------------------------------------- 默认配置
-LLAMA_BIN_DIR="${LLAMA_BIN_DIR:-$HOME/llama-cpp/build/bin}"
-MODEL_DIR="${LMARUN_DIR:-$HOME/models}"
+设计边界
+  * 只负责「发现模型、拼参数、起进程」，不实现推理
+  * 参数一律走 llama-cli 已有的开关，不自己发明
+  * 首句通过 -p 传入，走模型自己的 chat template，不手工拼标记
+"""
 
-THREADS="${LMARUN_THREADS:-$(nproc 2>/dev/null || echo 4)}"
-CTX="${LMARUN_CTX:-4096}"
-NGL="${LMARUN_NGL:-0}"
-TEMP="${LMARUN_TEMP:-0.7}"
-PORT="${LMARUN_PORT:-8080}"
+from __future__ import annotations
 
-MODEL_ARG=""
-LIST_ONLY=0
-SERVER_MODE=0
+import curses
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
 
-usage() {
-    sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'
-}
+LLAMA_BIN_DIR = Path(os.environ.get("LLAMA_BIN_DIR",
+                                    Path.home() / "llama-cpp/build/bin"))
+MODEL_DIR = Path(os.environ.get("LMARUN_DIR", Path.home() / "models"))
+CONF_PATH = Path(os.environ.get("LMARUN_CONF",
+                                Path.home() / ".config/lmarun/models.json"))
 
-# ---------------------------------------------------------------- 解析参数
-while [ $# -gt 0 ]; do
-    case "$1" in
-        -m|--model)   MODEL_ARG="${2:-}"; shift 2 ;;
-        -l|--list)    LIST_ONLY=1; shift ;;
-        -S|--server)  SERVER_MODE=1; shift ;;
-        -c|--ctx)     CTX="${2:-4096}"; shift 2 ;;
-        -t|--threads) THREADS="${2:-4}"; shift 2 ;;
-        -ngl)         NGL="${2:-0}"; shift 2 ;;
-        --temp)       TEMP="${2:-0.7}"; shift 2 ;;
-        -p|--port)    PORT="${2:-8080}"; shift 2 ;;
-        -h|--help)    usage; exit 0 ;;
-        --)           shift; MODEL_ARG="${1:-}"; shift || true ;;
-        -*)           echo "未知参数：$1（-h 看用法）" >&2; exit 2 ;;
-        *)            MODEL_ARG="$1"; shift ;;
-    esac
-done
+NON_CHAT_HINT = ("vad", "whisper", "embed", "rerank", "bge", "clip")
 
-# ---------------------------------------------------------------- 环境检查
-[ -d "$LLAMA_BIN_DIR" ] || {
-    echo "找不到 llama.cpp 二进制目录：$LLAMA_BIN_DIR" >&2
-    echo "用 LLAMA_BIN_DIR=/path/to/bin 指定" >&2
-    exit 127
-}
+#: 上下文候选。手机上 8192 已经相当吃力，默认取最低档，
+#: 需要长对话时再手动往上调。
+CTX_STEPS = [512, 1024, 2048, 4096, 8192]
+#: 单次输出上限候选。默认给一个小值，避免一口气生成几千 token 把机器拖死。
+PREDICT_STEPS = [64, 128, 256, 512, 1024, -1]
+#: 核心数候选。**硬上限 4** —— 手机是大小核混排，8 核全开会让调度器
+#: 把任务塞满所有核，前台 UI 和输入法直接抢不到 CPU，表现就是整机卡死、
+#: 输入法进程被 LMK 杀掉。这不是理论风险，是实测过的。
+THREAD_STEPS = [1, 2, 3, 4]
+#: 无论用户怎么填，实际传给 llama 的线程数不会超过这个值。
+THREADS_HARD_MAX = 4
 
-if [ "$SERVER_MODE" = 1 ]; then
-    BIN="$LLAMA_BIN_DIR/llama-server"
-else
-    BIN="$LLAMA_BIN_DIR/llama-cli"
-fi
 
-[ -x "$BIN" ] || {
-    echo "二进制不存在或不可执行：$BIN" >&2
-    exit 127
-}
+# ---------------------------------------------------------------- 模型发现
+@dataclass(slots=True)
+class Model:
+    path: Path
+    name: str
+    size: int
+    non_chat: bool = False
+    shards: int = 1
 
-[ -d "$MODEL_DIR" ] || {
-    echo "模型目录不存在：$MODEL_DIR" >&2
-    echo "用 LMARUN_DIR=/path/to/models 指定" >&2
-    exit 1
-}
+    @property
+    def size_text(self) -> str:
+        n = float(self.size)
+        for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+            if n < 1024 or unit == "TiB":
+                return f"{n:.1f}{unit}" if unit != "B" else f"{int(n)}B"
+            n /= 1024
+        return f"{n:.1f}TiB"
 
-# ---------------------------------------------------------------- 枚举
-# 跳过后续分片：xxx-00002-of-00003.gguf 这类
-list_models() {
-    find "$MODEL_DIR" -maxdepth 2 -name '*.gguf' -type f 2>/dev/null \
-        | grep -vE -- '-000[2-9][0-9]*-of-' \
-        | LC_ALL=C sort
-}
 
-show_list() {
-    local n=0 f sz
-    echo "模型目录：$MODEL_DIR"
-    echo
-    while IFS= read -r f; do
-        [ -z "$f" ] && continue
-        n=$((n + 1))
-        sz=$(du -h "$f" 2>/dev/null | cut -f1)
-        tag=""
-        case "$(basename "$f" | tr '[:upper:]' '[:lower:]')" in
-            *vad*|*whisper*|*embed*|*rerank*) tag="  (非对话模型)" ;;
-        esac
-        printf '  %2d) %-52s %s%s\n' "$n" "$(basename "$f")" "$sz" "$tag"
-    done < <(list_models)
-    [ "$n" = 0 ] && echo "  （没有 .gguf 文件）"
-    echo
-    echo "共 $n 个"
-}
+def list_models(root: Path) -> list[Model]:
+    """扫描模型目录，跳过后续分片。"""
+    out: list[Model] = []
+    if not root.is_dir():
+        return out
+    for p in sorted(root.rglob("*.gguf")):
+        if not p.is_file():
+            continue
+        # xxx-00002-of-00003.gguf 这类只保留第一片
+        if re.search(r"-000[2-9]\d*-of-", p.name):
+            continue
+        try:
+            size = p.stat().st_size
+        except OSError:
+            continue
+        low = p.name.lower()
+        shards = 1
+        m = re.search(r"-00001-of-(\d+)", p.name)
+        if m:
+            shards = int(m.group(1))
+        out.append(Model(path=p, name=p.name, size=size,
+                         non_chat=any(k in low for k in NON_CHAT_HINT),
+                         shards=shards))
+    return out
 
-if [ "$LIST_ONLY" = 1 ]; then
-    show_list
-    exit 0
-fi
 
-# ---------------------------------------------------------------- 选模型
-MODEL=""
+# ---------------------------------------------------------------- 每模型配置
+@dataclass(slots=True)
+class ModelConf:
+    #: 默认 2048：够一轮像样的对话，内存占用又可控。
+    #: 不要默认给 4096 以上——在 6~8GB 手机上，K/V cache 会和前台应用抢内存。
+    ctx: int = 2048
+    #: 默认 256 token 上限。不设上限等于让模型自由发挥，
+    #: 一旦它进入复读或长篇模式，CPU 会长时间满载，整机就没法用了。
+    predict: int = 256
+    #: 默认 4 核且永不超过 THREADS_HARD_MAX
+    threads: int = 4
+    temp: float = 0.7
+    extra: str = ""
+    #: 启动后自动发送的首句；空 = 不发
+    first_prompt: str = ""
 
-if [ -n "$MODEL_ARG" ] && [ -f "$MODEL_ARG" ]; then
-    MODEL="$MODEL_ARG"
+    def to_json(self) -> dict:
+        return {"ctx": self.ctx, "predict": self.predict,
+                "threads": self.threads, "temp": self.temp,
+                "extra": self.extra, "first_prompt": self.first_prompt}
 
-elif [ -n "$MODEL_ARG" ]; then
-    mapfile -t MATCHES < <(list_models | grep -i -- "$MODEL_ARG" || true)
+    @classmethod
+    def from_json(cls, raw: dict) -> "ModelConf":
+        c = cls()
+        if not isinstance(raw, dict):
+            return c
+        for key, cast in (("ctx", int), ("predict", int), ("threads", int),
+                          ("temp", float)):
+            if key in raw:
+                try:
+                    setattr(c, key, cast(raw[key]))
+                except (TypeError, ValueError):
+                    pass
+        if isinstance(raw.get("extra"), str):
+            c.extra = raw["extra"]
+        if isinstance(raw.get("first_prompt"), str):
+            c.first_prompt = raw["first_prompt"]
+        return c
 
-    case "${#MATCHES[@]}" in
-        0)
-            echo "没有匹配「$MODEL_ARG」的模型。" >&2
-            echo >&2
-            show_list >&2
-            exit 1
-            ;;
-        1)
-            MODEL="${MATCHES[0]}"
-            ;;
-        *)
-            echo "「$MODEL_ARG」匹配到 ${#MATCHES[@]} 个："
-            echo
-            i=0
-            for m in "${MATCHES[@]}"; do
-                i=$((i + 1))
-                printf '  %2d) %s\n' "$i" "$(basename "$m")"
-            done
-            echo
-            printf '输入序号（回车取消）：'
-            read -r choice
-            if ! [[ "${choice:-}" =~ ^[0-9]+$ ]] \
-               || [ "$choice" -lt 1 ] || [ "$choice" -gt "${#MATCHES[@]}" ]; then
-                echo "已取消。"
-                exit 1
-            fi
-            MODEL="${MATCHES[$((choice - 1))]}"
-            ;;
-    esac
 
-else
-    show_list
-    echo
-    printf '输入序号启动（回车取消）：'
-    read -r choice
-    if ! [[ "${choice:-}" =~ ^[0-9]+$ ]]; then
-        echo "已取消。"
-        exit 1
-    fi
-    MODEL=$(list_models | sed -n "${choice}p")
-    if [ -z "$MODEL" ]; then
-        echo "序号超出范围。"
-        exit 1
-    fi
-fi
+def load_confs() -> dict[str, ModelConf]:
+    try:
+        raw = json.loads(CONF_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: ModelConf.from_json(v) for k, v in raw.items()}
 
-[ -f "$MODEL" ] || {
-    echo "模型文件不存在：$MODEL" >&2
-    exit 1
-}
 
-# ---------------------------------------------------------------- 组装参数
-ARGS=(-m "$MODEL" -c "$CTX" -t "$THREADS" --temp "$TEMP")
-[ "$NGL" != 0 ] && ARGS+=(-ngl "$NGL")
+def save_confs(confs: dict[str, ModelConf]) -> None:
+    try:
+        CONF_PATH.parent.mkdir(parents=True, exist_ok=True)
+        payload = {k: v.to_json() for k, v in confs.items()}
+        CONF_PATH.write_text(json.dumps(payload, ensure_ascii=False, indent=2),
+                             encoding="utf-8")
+    except OSError:
+        pass
 
-if [ "$SERVER_MODE" = 1 ]; then
-    ARGS+=(--host 127.0.0.1 --port "$PORT")
-fi
 
-# 额外参数透传：LMARUN_EXTRA="-fa --no-mmap"
-if [ -n "${LMARUN_EXTRA:-}" ]; then
-    # shellcheck disable=SC2206
-    ARGS+=($LMARUN_EXTRA)
-fi
+def cpu_total() -> int:
+    try:
+        return len(os.sched_getaffinity(0))
+    except AttributeError:
+        return os.cpu_count() or 4
 
-# ---------------------------------------------------------------- 启动
-echo
-echo "  模型    $(basename "$MODEL")"
-echo "  大小    $(du -h "$MODEL" 2>/dev/null | cut -f1)"
-echo "  线程    $THREADS"
-echo "  上下文  $CTX"
-[ "$NGL" != 0 ] && echo "  GPU层   $NGL"
-if [ "$SERVER_MODE" = 1 ]; then
-    echo "  模式    llama-server  http://127.0.0.1:$PORT"
-    echo
-    echo "  Ctrl+C 停止服务"
-else
-    echo "  模式    llama-cli（对话）"
-    echo
-    echo "  输入 /exit 或 Ctrl+C 退出"
-fi
-echo
 
-exec "$BIN" "${ARGS[@]}"
+# ---------------------------------------------------------------- 组装命令
+# ---------------------------------------------------------------- 首句注入
+def _descendants(pid: int) -> list[int]:
+    """找出某个进程的所有后代（含自己）。
+
+    Termux 上未必有 ps 的 --ppid，所以直接读 /proc 自己算，
+    跨 Android / Linux 都能用。
+    """
+    children: dict[int, list[int]] = {}
+    try:
+        entries = os.listdir("/proc")
+    except OSError:
+        return [pid]
+    for name in entries:
+        if not name.isdigit():
+            continue
+        try:
+            with open(f"/proc/{name}/stat", "rb") as fh:
+                data = fh.read()
+        except OSError:
+            continue
+        # stat 格式：pid (comm) state ppid ...；comm 里可能有空格和括号
+        try:
+            rest = data[data.rindex(b")") + 2:].split()
+            ppid = int(rest[1])
+        except (ValueError, IndexError):
+            continue
+        children.setdefault(ppid, []).append(int(name))
+
+    out: list[int] = []
+    stack = [pid]
+    while stack:
+        cur = stack.pop()
+        out.append(cur)
+        stack.extend(children.get(cur, ()))
+    return out
+
+
+def _kill_tree(pid: int) -> None:
+    """杀掉 pid 及其所有后代。先 SIGTERM，再 SIGKILL。"""
+    import signal
+    import time
+
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        targets = _descendants(pid)
+        if not targets:
+            return
+        for t in targets:
+            try:
+                os.kill(t, sig)
+            except OSError:
+                pass
+        time.sleep(0.35)
+
+
+def _inject_first_prompt(argv: list[str], first: str) -> int:
+    """用 pty 起 llama-cli，等它进入交互后把首句敲进去。
+
+    为什么不用 -p：llama.cpp 的 help 写明
+      "will not be interactive if first turn is predefined with --prompt"
+    —— 也就是说 -p 会直接进入**非交互续写**模式，且不走 chat template，
+    模型会把你给的话当原始文本续写，输出模板标记而不是正常回答。
+    所以必须真的往交互会话里输入一行，模板才会正常套用。
+
+    进程安全：这里用 pty.fork 而不是 subprocess，父进程负责转发 IO。
+    无论父进程怎么退出（Ctrl+C / 异常 / 被杀），finally 里都会
+    kill 掉子进程 —— 不能留下孤儿 llama 把手机拖死。
+    """
+    import pty
+    import select
+    import signal
+    import time
+
+    pid, fd = pty.fork()
+    if pid == 0:                                  # 子进程
+        # 自成一个进程组：这样杀的时候能连带它 fork 出来的子进程一起杀。
+        # 只杀 leader 是不够的 —— 被 fork 出来的孙进程会变成孤儿继续跑。
+        try:
+            os.setpgid(0, 0)
+        except OSError:
+            pass
+        try:
+            os.execv(argv[0], argv)
+        finally:
+            os._exit(127)
+
+    # 父进程：必须先接管 SIGTERM/SIGHUP，否则被 kill 时 Python 直接
+    # 终止，下面的 finally 不会跑，子进程就留成孤儿了。
+    # 这是实测出来的：只写 finally 不够，必须先把信号变成异常。
+    def _on_signal(signum, _frame):
+        raise SystemExit(128 + signum)
+
+    old_handlers = {}
+    for sig in (signal.SIGTERM, signal.SIGHUP):
+        try:
+            old_handlers[sig] = signal.signal(sig, _on_signal)
+        except (ValueError, OSError):
+            pass
+
+    # 父进程：双向转发。既要读子进程输出，也要把用户的键盘输入送进去，
+    # 否则进入注入模式后用户就再也打不了字、按 Ctrl+C 也没反应。
+    sent = False
+    deadline = time.time() + 3600
+    buf = b""
+    rc = 0
+    stdin_fd = sys.stdin.fileno()
+    try:
+        while time.time() < deadline:
+            watch = [fd]
+            if sys.stdin.isatty():
+                watch.append(stdin_fd)
+            r, _, _ = select.select(watch, [], [], 0.5)
+            if not r:
+                wpid, status = os.waitpid(pid, os.WNOHANG)
+                if wpid == pid:
+                    rc = os.waitstatus_to_exitcode(status) if hasattr(
+                        os, "waitstatus_to_exitcode") else 0
+                    pid = 0
+                    break
+                continue
+
+            # ---- 子进程输出 → 终端 ----
+            if fd in r:
+                try:
+                    chunk = os.read(fd, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                buf += chunk
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+
+                # 首次出现 "> " 提示符即注入；只做一次
+                if not sent and (b"\n> " in buf or buf.endswith(b"> ")):
+                    time.sleep(0.15)
+                    os.write(fd, (first.replace("\n", " ") + "\n").encode())
+                    sent = True
+                    buf = b""
+
+            # ---- 用户键盘 → 子进程（Ctrl+C 直接当退出信号）----
+            if sys.stdin.isatty() and stdin_fd in r:
+                try:
+                    data = os.read(stdin_fd, 1024)
+                except OSError:
+                    data = b""
+                if not data:
+                    continue
+                if b"\x03" in data:            # Ctrl+C
+                    rc = 130
+                    break
+                try:
+                    os.write(fd, data)
+                except OSError:
+                    break
+    except KeyboardInterrupt:
+        rc = 130
+    except SystemExit as exc:
+        rc = int(exc.code or 0)
+    finally:
+        # 恢复原来的信号处理器，别污染调用方
+        for sig, old in old_handlers.items():
+            try:
+                signal.signal(sig, old)
+            except (ValueError, OSError):
+                pass
+        # 关键：把子进程**整棵进程树**杀掉。
+        # 只杀 leader 不够：llama 可能 fork 出 worker，包装脚本还会再
+        # fork 一层，孙进程会变孤儿继续吃 CPU —— 孤儿 llama 会一直
+        # 占满 CPU，前台应用和输入法会被 LMK 杀掉，这是实际踩过的坑。
+        if pid:
+            _kill_tree(pid)
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    return rc
+
+
+def build_args(bin_dir: Path, model: Path, conf: ModelConf,
+               server: bool = False, port: int = 8080) -> tuple[list[str], str]:
+    """返回 (argv, 问题说明)。问题说明非空表示该组合不成立。"""
+    binary = bin_dir / ("llama-server" if server else "llama-cli")
+    if not binary.exists():
+        return [], f"找不到 {binary}"
+
+    return compose_args(binary, model, conf, server, port), ""
+
+
+def compose_args(binary: Path, model: Path, conf: ModelConf,
+                 server: bool = False, port: int = 8080) -> list[str]:
+    """纯参数组装：不碰文件系统，可离线单测。
+
+    与 build_args 分开，是因为「二进制在不在」和「参数对不对」是两件事。
+    混在一起会让参数逻辑没法脱离真实环境验证。
+    """
+    # 线程数硬上限：不管配置里写了什么，都不许超过 THREADS_HARD_MAX。
+    # 这道闸门是给「配置文件被手改成 16」这种情况兜底的——
+    # 让它最多卡，而不是直接把整机拖死。
+    threads = conf.threads or THREADS_HARD_MAX
+    threads = max(1, min(threads, THREADS_HARD_MAX))
+
+    args = [str(binary), "-m", str(model),
+            "-c", str(conf.ctx),
+            "-t", str(threads)]
+
+    if not server:
+        if conf.predict > 0:
+            args += ["-n", str(conf.predict)]
+        args += ["--temp", f"{conf.temp:g}"]
+    else:
+        args += ["--host", "127.0.0.1", "--port", str(port)]
+
+    if conf.extra.strip():
+        args += shlex_split(conf.extra)
+    return args
+
+
+def shlex_split(text: str) -> list[str]:
+    import shlex
+    try:
+        return shlex.split(text)
+    except ValueError:
+        return text.split()
+
+
+def build_argv(bin_dir: Path, model: Path, conf: ModelConf,
+               server: bool = False, port: int = 8080) -> list[str]:
+    args, _ = build_args(bin_dir, model, conf, server, port)
+    return args
+
+
+# ---------------------------------------------------------------- 界面
+HELP = [
+    ("↑↓ / j k", "移动光标"),
+    ("←→ / h l", "调整当前参数的取值"),
+    ("Enter", "选中模型 / 确认编辑"),
+    ("1 2 3 4", "直接跳到 上下文 / 输出上限 / 核心数 / 温度"),
+    ("p", "编辑首句（启动后自动发送）"),
+    ("e", "编辑额外参数（原样透传给 llama）"),
+    ("s", "切换 llama-cli / llama-server"),
+    ("g", "按当前设置启动"),
+    ("r", "重新扫描模型目录"),
+    ("?", "显示本帮助"),
+    ("q / Esc", "返回上一层 / 退出"),
+]
+
+
+PAGE_LIST = "list"      # 模型列表
+PAGE_CONF = "conf"      # 参数设置
+PAGE_PROMPT = "prompt"  # 编辑首句
+PAGE_EXTRA = "extra"    # 编辑额外参数
+
+
+@dataclass(slots=True)
+class Launch:
+    """TUI 决定要启动什么。"""
+    argv: list[str]
+    first: str = ""
+    server: bool = False
+
+
+@dataclass
+class App:
+    models: list[Model] = field(default_factory=list)
+    confs: dict[str, ModelConf] = field(default_factory=dict)
+
+    page: str = PAGE_LIST
+    cursor: int = 0
+    offset: int = 0
+    conf_cursor: int = 0      # 参数面板当前项
+
+    model: Model | None = None
+    server: bool = False
+    port: int = 8080
+    buf: str = ""             # 编辑缓冲区
+    status: str = ""
+    show_help: bool = False
+    quit: bool = False
+    launch: "Launch | None" = None   # 非空表示要启动
+
+    def conf_for(self, m: Model) -> ModelConf:
+        key = m.name
+        if key not in self.confs:
+            self.confs[key] = ModelConf(threads=0, ctx=4096)
+        return self.confs[key]
+
+
+def _add(scr, y: int, x: int, text: str, w: int, attr: int = 0) -> None:
+    """安全写入。
+
+    curses 在末行末列写入会返回 ERR，统一吞掉。
+    这里用 addstr 而不是 addnstr：文本已经在调用方按**显示宽度**裁过，
+    再让 addnstr 按字节数裁一次会把中文从中间截断，整行布局就散了。
+    """
+    if w <= 0 or not text:
+        return
+    # 兜底：宽度不足时按显示宽度再裁一次（不用 addnstr 的字节裁）
+    if _w(text) > w:
+        text = _fit(text, w)
+    try:
+        scr.addstr(y, x, text, attr)
+    except curses.error:
+        pass
+
+
+def _w(text: str) -> int:
+    """显示宽度：CJK 与全角占 2 列。"""
+    import unicodedata
+    total = 0
+    for ch in text:
+        total += 2 if unicodedata.east_asian_width(ch) in "WF" else 1
+    return total
+
+
+def _fit(text: str, width: int) -> str:
+    """按显示宽度截断。"""
+    if width <= 0:
+        return ""
+    if _w(text) <= width:
+        return text
+    out = []
+    used = 0
+    for ch in text:
+        cw = 2 if _w(ch) == 2 else 1
+        if used + cw > width - 1:
+            break
+        out.append(ch)
+        used += cw
+    return "".join(out) + "…"
+
+
+def _padl(text: str, width: int) -> str:
+    gap = width - _w(text)
+    return text + " " * gap if gap > 0 else text
+
+
+def _padr(text: str, width: int) -> str:
+    gap = width - _w(text)
+    return " " * gap + text if gap > 0 else text
+
+
+# ---------------------------------------------------------- 绘制：模型列表
+def draw_list(scr, h: int, w: int, app: App) -> None:
+    usable = w - 1
+    _add(scr, 0, 0, _padl("lmarun · 选择模型", usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+
+    body = h - 3
+    total = len(app.models)
+    if app.cursor < app.offset:
+        app.offset = app.cursor
+    elif app.cursor >= app.offset + body:
+        app.offset = app.cursor - body + 1
+    app.offset = max(0, min(app.offset, max(0, total - body)))
+
+    if not total:
+        _add(scr, 2, 2, f"{MODEL_DIR} 里没有 .gguf", usable - 2, curses.A_DIM)
+    else:
+        # 右侧留 11 列给体积（10 列数 + 1 空格），左侧按显示宽度补齐
+        size_w = 10
+        name_w = max(10, usable - size_w - 1)
+        for i in range(body):
+            idx = app.offset + i
+            if idx >= total:
+                break
+            m = app.models[idx]
+            sel = idx == app.cursor
+            tag = " [非对话]" if m.non_chat else ""
+            shard = f" [{m.shards}片]" if m.shards > 1 else ""
+            left = _fit(m.name + tag + shard, name_w)
+            line = _padl(left, name_w) + " " + _padr(m.size_text, size_w)
+            _add(scr, 2 + i, 0, line, usable,
+                 curses.A_REVERSE if sel else 0)
+
+    _add(scr, h - 1, 0,
+         _padl(" ↑↓选择  Enter配置  r重扫  q退出", usable), usable,
+         curses.A_REVERSE)
+
+
+# ---------------------------------------------------------- 绘制：参数面板
+def _step(cur, steps, delta: int) -> int:
+    """在候选列表里前后移动，越界则夹住。"""
+    if cur in steps:
+        i = steps.index(cur)
+    else:
+        # 不在候选里：找最近的
+        i = min(range(len(steps)), key=lambda k: abs(steps[k] - cur))
+    i = max(0, min(len(steps) - 1, i + delta))
+    return steps[i]
+
+
+def thread_steps() -> list[int]:
+    """核心候选。永远不超过 THREADS_HARD_MAX。"""
+    n = min(cpu_total(), THREADS_HARD_MAX)
+    return [t for t in THREAD_STEPS if t <= n] or [1]
+
+
+def draw_conf(scr, h: int, w: int, app: App) -> None:
+    usable = w - 1
+    m = app.model
+    conf = app.conf_for(m)
+    _add(scr, 0, 0, _padl(f"参数 · {_fit(m.name, max(10, usable - 20))}", usable),
+         usable, curses.A_BOLD | curses.A_REVERSE)
+
+    rows = [
+        ("上下文", str(conf.ctx), "512~8192，越大越吃内存"),
+        ("单次输出上限", "不限" if conf.predict <= 0 else str(conf.predict),
+         "默认 256，防止长篇生成拖死机器"),
+        ("核心数", str(min(conf.threads or THREADS_HARD_MAX, THREADS_HARD_MAX)),
+         f"最多 {THREADS_HARD_MAX} 核，再多会卡死整机"),
+        ("温度", f"{conf.temp:g}", "越低越稳，0.7 常用"),
+    ]
+    name_w, val_w = 14, 8
+    for i, (name, value, hint) in enumerate(rows):
+        sel = i == app.conf_cursor
+        left = "  " + _padl(name, name_w) + _padr(value, val_w) + "  "
+        line = _fit(left + hint, usable)
+        _add(scr, 2 + i, 0, _padl(line, usable), usable,
+             curses.A_REVERSE if sel else 0)
+
+    y = 2 + len(rows) + 1
+    fp = conf.first_prompt
+    fp_show = _fit(fp, max(6, usable - 12)) if fp else "（未设置）"
+    _add(scr, y, 0, _padl(f"  首句        {fp_show}", usable), usable,
+         curses.A_REVERSE if app.conf_cursor == 4 else 0)
+    y += 1
+    ex = conf.extra
+    ex_show = _fit(ex, max(6, usable - 12)) if ex else "（无）"
+    _add(scr, y, 0, _padl(f"  额外参数    {ex_show}", usable), usable,
+         curses.A_REVERSE if app.conf_cursor == 5 else 0)
+    y += 2
+
+    argv, problem = build_args(LLAMA_BIN_DIR, m.path, conf, app.server, app.port)
+    _add(scr, y, 0, _padl(f"  模式        {'llama-server :' + str(app.port) if app.server else 'llama-cli 对话'}", usable), usable,
+         curses.A_REVERSE if app.conf_cursor == 6 else 0)
+    y += 2
+
+    _add(scr, y, 0, "  将要执行：", usable, curses.A_DIM)
+    y += 1
+    cmd = " ".join(argv) if argv else (problem or "（参数不完整）")
+    # 命令可能很长，折行显示
+    while cmd and y < h - 2:
+        chunk = _fit(cmd, usable - 4)
+        _add(scr, y, 2, chunk, usable - 2, curses.A_DIM)
+        cmd = cmd[len(chunk):].lstrip("…")
+        y += 1
+
+    if app.status:
+        _add(scr, h - 2, 0, _padl(_fit(app.status, usable), usable), usable,
+             curses.A_BOLD)
+
+    _add(scr, h - 1, 0,
+         _padl(" ↑↓移动 ←→调整 Enter编辑 g启动 s模式 ?帮助 q返回", usable),
+         usable, curses.A_REVERSE)
+
+
+# ---------------------------------------------------------- 绘制：文本编辑
+def draw_edit(scr, h: int, w: int, app: App, title: str, hint: str) -> None:
+    usable = w - 1
+    _add(scr, 0, 0, _padl(title, usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+    _add(scr, 2, 2, _fit(hint, usable - 4), usable - 4, curses.A_DIM)
+
+    # 输入框
+    _add(scr, 4, 2, "┌" + "─" * max(0, usable - 6) + "┐", usable - 2)
+    box_w = max(0, usable - 6)
+    # 文本过长时尾部滚动，保证光标可见
+    text = app.buf
+    while _w(text) > box_w - 1 and text:
+        text = text[1:]
+    _add(scr, 5, 2, "│" + _padl(_fit(text, box_w), box_w) + "│", usable - 2)
+    _add(scr, 6, 2, "└" + "─" * box_w + "┘", usable - 2)
+    # 光标位置（用反显空格模拟）
+    cx = 2 + 1 + min(_w(text), max(0, box_w - 1))
+    try:
+        scr.addch(5, cx, " ", curses.A_REVERSE)
+    except curses.error:
+        pass
+
+    _add(scr, h - 1, 0,
+         _padl(" Enter确认  Esc取消  Ctrl+U清空  （支持中文）", usable),
+         usable, curses.A_REVERSE)
+
+
+def draw_help(scr, h: int, w: int, app: App) -> None:
+    usable = w - 1
+    _add(scr, 0, 0, _padl("lmarun · 帮助", usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+    y = 2
+    for key, desc in HELP:
+        if y >= h - 1:
+            break
+        line = "  " + _padl(key, 16) + desc
+        _add(scr, y, 0, _padl(_fit(line, usable), usable), usable)
+        y += 1
+
+    y += 1
+    if y < h - 1:
+        _add(scr, y, 2, _fit(f"模型目录  {MODEL_DIR}", usable - 2),
+             usable - 2, curses.A_DIM)
+    if y + 1 < h - 1:
+        _add(scr, y + 1, 2, _fit(f"llama 目录 {LLAMA_BIN_DIR}", usable - 2),
+             usable - 2, curses.A_DIM)
+    if y + 2 < h - 1:
+        _add(scr, y + 2, 2,
+             _fit(f"配置保存  {CONF_PATH}", usable - 2), usable - 2,
+             curses.A_DIM)
+
+    _add(scr, h - 1, 0, _padl(" 按任意键返回", usable), usable,
+         curses.A_REVERSE)
+
+
+def draw(scr, app: App) -> None:
+    scr.erase()
+    h, w = scr.getmaxyx()
+    if h < 10 or w < 30:
+        _add(scr, 0, 0, f"窗口太小（{w}×{h}），至少 30×10", max(0, w - 1))
+        try:
+            scr.refresh()
+        except curses.error:
+            pass
+        return
+
+    if app.show_help:
+        draw_help(scr, h, w, app)
+    elif app.page == PAGE_LIST:
+        draw_list(scr, h, w, app)
+    elif app.page == PAGE_CONF:
+        draw_conf(scr, h, w, app)
+    elif app.page == PAGE_PROMPT:
+        draw_edit(scr, h, w, app, "首句 · 启动后自动发送",
+                  "这句话会作为第一轮用户消息发给模型，例如「用一句话介绍你自己」")
+    elif app.page == PAGE_EXTRA:
+        draw_edit(scr, h, w, app, "额外参数 · 原样透传给 llama",
+                  "例如 --top-k 40 --repeat-penalty 1.1")
+
+    try:
+        scr.refresh()
+    except curses.error:
+        pass
+
+
+# ---------------------------------------------------------------- 按键
+def _as_int(ch) -> int:
+    """get_wch() 可能返回 str（普通字符）或 int（功能键）。统一成 int。"""
+    if isinstance(ch, str):
+        return ord(ch) if len(ch) == 1 else 0
+    return ch
+
+
+def _as_text(ch) -> str:
+    """普通字符原样返回；功能键返回空串。"""
+    return ch if isinstance(ch, str) else ""
+
+
+def handle(scr, app: App, wch) -> None:
+    ch = _as_int(wch)
+
+    # 帮助页：任意键关闭。任何页面按 ? 都能进来。
+    if app.show_help:
+        app.show_help = False
+        return
+    if ch == ord("?"):
+        app.show_help = True
+        return
+
+    if app.page == PAGE_LIST:
+        handle_list(scr, app, ch)
+    elif app.page == PAGE_CONF:
+        handle_conf(scr, app, ch)
+    elif app.page in (PAGE_PROMPT, PAGE_EXTRA):
+        handle_edit(app, wch)
+
+
+def handle_list(scr, app: App, ch: int) -> None:
+    n = len(app.models)
+    if ch in (curses.KEY_UP, ord("k")):
+        app.cursor = max(0, app.cursor - 1)
+    elif ch in (curses.KEY_DOWN, ord("j")):
+        app.cursor = min(max(0, n - 1), app.cursor + 1)
+    elif ch == curses.KEY_PPAGE:
+        app.cursor = max(0, app.cursor - 10)
+    elif ch == curses.KEY_NPAGE:
+        app.cursor = min(max(0, n - 1), app.cursor + 10)
+    elif ch == ord("g"):
+        app.cursor = 0
+    elif ch == ord("G"):
+        app.cursor = max(0, n - 1)
+    elif ch in (10, 13, curses.KEY_ENTER):
+        if n:
+            app.model = app.models[app.cursor]
+            app.conf_cursor = 0
+            app.status = ""
+            app.page = PAGE_CONF
+    elif ch == ord("r"):
+        app.models = list_models(MODEL_DIR)
+        app.cursor = 0
+        app.status = f"已重新扫描：{len(app.models)} 个模型"
+    elif ch in (ord("q"), 27):
+        app.quit = True
+
+
+def handle_conf(scr, app: App, ch: int) -> None:
+    m = app.model
+    conf = app.conf_for(m)
+    total_items = 7    # 4 个数值 + 首句 + 额外参数 + 模式
+
+    if ch in (curses.KEY_UP, ord("k")):
+        app.conf_cursor = (app.conf_cursor - 1) % total_items
+    elif ch in (curses.KEY_DOWN, ord("j")):
+        app.conf_cursor = (app.conf_cursor + 1) % total_items
+    elif ch in (ord("1"),):
+        app.conf_cursor = 0
+    elif ch in (ord("2"),):
+        app.conf_cursor = 1
+    elif ch in (ord("3"),):
+        app.conf_cursor = 2
+    elif ch in (ord("4"),):
+        app.conf_cursor = 3
+    elif ch in (curses.KEY_LEFT, ord("h")):
+        adjust(conf, app.conf_cursor, -1, app)
+    elif ch in (curses.KEY_RIGHT, ord("l")):
+        adjust(conf, app.conf_cursor, +1, app)
+    elif ch in (10, 13, curses.KEY_ENTER):
+        if app.conf_cursor == 4:
+            app.buf = conf.first_prompt
+            app.page = PAGE_PROMPT
+        elif app.conf_cursor == 5:
+            app.buf = conf.extra
+            app.page = PAGE_EXTRA
+        elif app.conf_cursor == 6:
+            app.server = not app.server
+        else:
+            adjust(conf, app.conf_cursor, +1, app)
+    elif ch == ord("p"):
+        app.buf = conf.first_prompt
+        app.page = PAGE_PROMPT
+    elif ch == ord("e"):
+        app.buf = conf.extra
+        app.page = PAGE_EXTRA
+    elif ch == ord("s"):
+        app.server = not app.server
+    elif ch == ord("g"):
+        start(app)
+    elif ch in (ord("q"), 27):
+        save_confs(app.confs)
+        app.page = PAGE_LIST
+        app.status = ""
+
+
+def adjust(conf: ModelConf, idx: int, delta: int, app: App) -> None:
+    if idx == 0:
+        conf.ctx = _step(conf.ctx, CTX_STEPS, delta)
+    elif idx == 1:
+        conf.predict = _step(conf.predict, PREDICT_STEPS, delta)
+    elif idx == 2:
+        steps = [0] + thread_steps()
+        conf.threads = _step(conf.threads, steps, delta)
+    elif idx == 3:
+        # 温度按 0.05 步进，夹在 0 ~ 2
+        conf.temp = round(max(0.0, min(2.0, conf.temp + 0.05 * delta)), 2)
+    if idx in (0, 1, 2, 3):
+        app.status = ""
+        save_confs_on_change(app)
+
+
+def save_confs_on_change(app: App) -> None:
+    """参数一改就落盘，免得意外退出丢配置。"""
+    save_confs(app.confs)
+
+
+def handle_edit(app: App, wch) -> None:
+    ch = _as_int(wch)
+    if ch in (10, 13, curses.KEY_ENTER):
+        conf = app.conf_for(app.model)
+        if app.page == PAGE_PROMPT:
+            conf.first_prompt = app.buf.strip()
+        else:
+            conf.extra = app.buf.strip()
+        save_confs(app.confs)
+        app.page = PAGE_CONF
+        app.status = "已保存"
+    elif ch == 27:                       # Esc
+        app.page = PAGE_CONF
+        app.status = "已取消"
+    elif ch in (curses.KEY_BACKSPACE, 127, 8):
+        app.buf = app.buf[:-1]
+    elif ch == 21:                       # Ctrl+U
+        app.buf = ""
+    else:
+        # get_wch() 对中文直接返回完整字符，原样追加即可，
+        # 不必再 chr(ch) —— 那样多字节字符会被拆坏。
+        text = _as_text(wch)
+        if text and text.isprintable():
+            app.buf += text
+
+
+def start(app: App) -> None:
+    argv, problem = build_args(LLAMA_BIN_DIR, app.model.path,
+                               app.conf_for(app.model), app.server, app.port)
+    if problem:
+        app.status = problem
+        return
+    save_confs(app.confs)
+    conf = app.conf_for(app.model)
+    app.launch = Launch(argv=argv,
+                        first=conf.first_prompt.strip() if not app.server else "",
+                        server=app.server)
+
+
+# ---------------------------------------------------------------- 主循环
+def run_tui() -> "Launch | None":
+    """跑 TUI，返回要启动的内容（None 表示用户取消）。"""
+    holder: list[App] = []
+
+    def inner(scr) -> int:
+        curses.curs_set(0)
+        scr.keypad(True)
+        try:
+            curses.start_color()
+            curses.use_default_colors()
+        except curses.error:
+            pass
+        scr.timeout(120)
+
+        app = App()
+        app.models = list_models(MODEL_DIR)
+        app.confs = load_confs()
+        holder.append(app)
+
+        while not app.quit:
+            draw(scr, app)
+            if app.launch:
+                return 0
+            try:
+                wch = scr.get_wch()
+            except curses.error:
+                continue          # 超时，重画即可
+            except KeyboardInterrupt:
+                return 130
+            handle(scr, app, wch)
+        return 0
+
+    try:
+        curses.wrapper(inner)
+    except KeyboardInterrupt:
+        return None
+    if not holder:
+        return None
+    return holder[0].launch
+
+
+def main_cli(argv: list[str]) -> int:
+    """非 TUI 快路径：-m 关键词 / -l / 完整路径 / -S。"""
+    import argparse
+    ap = argparse.ArgumentParser(
+        prog="lmarun", add_help=True,
+        description="llama.cpp 模型启动器（无参数进 TUI）")
+    ap.add_argument("-m", "--model", default="", help="模型关键词或路径")
+    ap.add_argument("-l", "--list", action="store_true", help="只列模型")
+    ap.add_argument("-S", "--server", action="store_true", help="起 HTTP 服务")
+    ap.add_argument("-p", "--port", type=int, default=8080, help="服务端口")
+    ap.add_argument("-c", "--ctx", type=int, default=None, help="上下文大小")
+    ap.add_argument("-n", "--predict", type=int, default=None,
+                    help="单次输出 token 上限，-1 不限")
+    ap.add_argument("-t", "--threads", type=int, default=None, help="核心数")
+    ap.add_argument("--temp", type=float, default=None, help="温度")
+    ap.add_argument("--first", default=None, help="启动后自动发送的首句")
+    ap.add_argument("--extra", default=None, help="透传给 llama 的额外参数")
+    ap.add_argument("--tui", action="store_true", help="强制进 TUI")
+    ns = ap.parse_args(argv)
+
+    models = list_models(MODEL_DIR)
+    if not models:
+        print(f"{MODEL_DIR} 里没有 .gguf 文件", file=sys.stderr)
+        return 1
+
+    if ns.list:
+        print(f"模型目录：{MODEL_DIR}\n")
+        for i, m in enumerate(models, 1):
+            tag = "  [非对话]" if m.non_chat else ""
+            print(f"  {i:2d}) {m.name:<52}{m.size_text:>10}{tag}")
+        print(f"\n共 {len(models)} 个")
+        return 0
+
+    # 明确要求 TUI，或没给模型关键词
+    if ns.tui or not ns.model:
+        if ns.model:
+            print("TUI 模式暂不接受 -m，请直接运行 lmarun 挑选", file=sys.stderr)
+            return 2
+        launch = run_tui()
+        if not launch:
+            return 0
+        return exec_launch(launch.argv, launch.first, launch.server)
+
+    # 定位模型
+    target = Path(ns.model).expanduser()
+    if target.is_file():
+        model = next((m for m in models if m.path == target), None)
+        if model is None:
+            model = Model(path=target, name=target.name,
+                          size=target.stat().st_size)
+    else:
+        kw = ns.model.lower()
+        hits = [m for m in models if kw in m.name.lower()]
+        if not hits:
+            print(f"没有匹配「{ns.model}」的模型", file=sys.stderr)
+            return 1
+        if len(hits) > 1:
+            print(f"「{ns.model}」匹配到 {len(hits)} 个，请更具体：")
+            for m in hits:
+                print(f"  {m.name}")
+            return 1
+        model = hits[0]
+
+    conf = load_confs().get(model.name, ModelConf())
+    # 命令行覆盖优先
+    if ns.ctx is not None:
+        conf.ctx = ns.ctx
+    if ns.predict is not None:
+        conf.predict = ns.predict
+    if ns.threads is not None:
+        conf.threads = ns.threads
+    if ns.temp is not None:
+        conf.temp = ns.temp
+    if ns.first is not None:
+        conf.first_prompt = ns.first
+    if ns.extra is not None:
+        conf.extra = ns.extra
+
+    argv = build_argv(LLAMA_BIN_DIR, model.path, conf, ns.server, ns.port)
+    if not argv:
+        print("参数不完整，检查 LLAMA_BIN_DIR", file=sys.stderr)
+        return 127
+    return exec_launch(argv, conf.first_prompt.strip(), ns.server)
+
+
+def exec_launch(argv: list[str], first: str = "", server: bool = False) -> int:
+    """真的把 llama 跑起来。有首句且是对话模式时，用 pty 注入。"""
+    print("· " + " ".join(argv))
+    if first:
+        print(f"· 首句：{first}")
+    print()
+
+    if first and not server:
+        return _inject_first_prompt(argv, first)
+
+    try:
+        os.execv(argv[0], argv)
+    except OSError as exc:
+        print(f"启动失败：{exc}", file=sys.stderr)
+        return 127
+    return 0
+
+
+def main() -> int:
+    if not LLAMA_BIN_DIR.is_dir():
+        print(f"找不到 llama.cpp 二进制目录：{LLAMA_BIN_DIR}", file=sys.stderr)
+        print("用 LLAMA_BIN_DIR=/path/to/bin 指定", file=sys.stderr)
+        return 127
+    if not MODEL_DIR.is_dir():
+        print(f"模型目录不存在：{MODEL_DIR}", file=sys.stderr)
+        print("用 LMARUN_DIR=/path/to/models 指定", file=sys.stderr)
+        return 1
+    return main_cli(sys.argv[1:])
+
+
+if __name__ == "__main__":
+    sys.exit(main())

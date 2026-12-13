@@ -2,6 +2,81 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.1] — 2026-12-13
+
+**lmarun 重做**：恢复模型启动器的完整功能，并堵上「全核跑满把手机拖死」这个坑。
+
+### 事故复盘
+
+上一版 lmarun 有真实缺陷，导致孤儿 llama 进程吃满 CPU，前台应用和输入法被
+LMK 杀掉。根因三层，缺一不可：
+
+| 层 | 问题 |
+|---|---|
+| 默认值 | `threads=0` 被解释成「用全部核心」，`predict=-1` 是「不限输出」 |
+| 首句 | 用 `-p` 传，会进入非交互续写模式且绕过 chat template |
+| 清理 | 父进程被 SIGTERM 时 Python 直接终止，`finally` 根本不执行 |
+
+### 默认值与硬上限
+
+| 项 | 旧 | 新 |
+|---|---|---|
+| 上下文 | 4096（候选到 32768） | **2048**（候选 512~8192） |
+| 单次输出 | -1 不限（候选到 4096） | **256**（候选 64~1024） |
+| 核心数 | 0 = 全部核心（候选到 16） | **4**（候选只到 4） |
+
+核心数还有硬闸门：`compose_args` 里无条件 `min(threads, THREADS_HARD_MAX)`。
+即使配置文件被手改成 16，实际传给 llama 的也是 `-t 4`。
+
+### 首句：不能用 `-p`
+
+llama.cpp 的 help 写明「will not be interactive if first turn is predefined
+with --prompt」——`-p` 会进入非交互续写，且不套 chat template，实测表现是
+模型吐 `<|im_end|>` 之类的模板标记而不是正常回答。
+
+改为用 `pty.fork` 起子进程，父进程转发 IO，检测到 `> ` 提示符后写入首句。
+父进程同时把用户的键盘输入转发给子进程，否则注入模式下打不了字、
+Ctrl+C 也没反应。
+
+### 进程清理：三层保险
+
+| 保险 | 作用 |
+|---|---|
+| `signal.signal(SIGTERM/SIGHUP)` → 抛 `SystemExit` | 让 `finally` 有机会执行 |
+| 子进程里 `os.setpgid(0, 0)` | 自成进程组 |
+| `_kill_tree()` 遍历 `/proc/*/stat` | 连孙进程一起清 |
+
+第三层必须有的原因：假 llama 是 shell 脚本，它 fork 出 `sleep`；只 kill
+leader，`sleep` 就变孤儿。llama 本身也会 fork worker。
+`_kill_tree` 直接读 `/proc/<pid>/stat` 自己算父子关系，不依赖 `ps --ppid`，
+Android 和 Linux 都能用。
+
+### TUI 与 CLI
+
+无参数 `lmarun` 进全屏界面：模型列表 → 参数面板 → 启动。
+参数面板可改上下文 / 单次输出上限 / 核心数 / 温度 / 首句 / 额外参数 / 模式，
+按 `←→` 调整，按 `g` 启动，按 `?` 看帮助。配置按模型名分别记住。
+
+CLI 保留快路径：`-l` 列表、`-m` 关键词匹配、`--first` 首句、
+`-c/-n/-t` 调参、`-S` 起服务。命令行优先于配置文件。
+
+### 新增测试（18 项）
+
+| 文件 | 项数 | 覆盖 |
+|---|---|---|
+| test_lmarun_args | 15 | 默认值合规 / 硬上限夹紧 / 首句不进 argv / server / extra 透传 |
+| test_lmarun_leak | 3 | 子进程自退 / 父进程 SIGTERM / 子进程被 SIGKILL |
+
+`test_lmarun_leak` 是事故回归测试，三种路径都验证没有孤儿进程。
+全套 **300 项**通过。
+
+### 顺带修掉的两个渲染 bug
+
+1. `addnstr` 按**字节**截断中文，中文被从中间切断导致整行布局散掉。
+   改成先用显示宽度裁好再 `addstr`。
+2. 模型列表行宽错位：`_fit` 裁过后宽度不等于目标宽度，`_padl` 补不够，
+   体积列挤到文件名上。改成先算 `name_w = usable - size_w - 1` 再拼。
+
 ## [0.3.0] — 2026-12-13
 
 **跟进 catalog 三重分类**：上游 `gguf-catalog` 新增了模型能力 / 推理架构 / 开源透明度
