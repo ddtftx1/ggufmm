@@ -21,7 +21,10 @@ from . import __version__
 from .catalog_store import CatalogError, CatalogStore
 from .config import CONFIG_EXAMPLE, Config, load_config
 from .download import Downloader, report_line
+from .library import LocalLibrary
 from .logs import get_logger, setup_logging
+from .quant_desc import short_desc
+from .tui_draw import pad as _pad, text_width as _w
 from .models import KIND_GGUF, CatalogFile
 from .net import human_size
 from .paths import UnsafePathError, target_path
@@ -95,12 +98,21 @@ def cmd_list(args, cfg: Config) -> int:
         if not quants:
             print("  （没有可用量化）")
             return 0
-        print(f"{'量化':<14}{'文件':>5}{'GGUF':>6}{'体积':>12}")
-        print("-" * 40)
+
+        lib = LocalLibrary(cfg.model_dir)
+        # 按显示宽度对齐：中文占 2 列，f-string 的 :<N 按字符数算会歪
+        qw, dw = 12, 18
+        print(_pad("量化", qw) + _pad("说明", dw)
+              + _pad("文件", 5, "right") + _pad("体积", 10, "right") + "  状态")
+        print("-" * (qw + dw + 5 + 10 + 8))
         for label, files in quants:
-            gguf_n = sum(1 for f in files if f.kind == "gguf")
             size = sum(f.size for f in files)
-            print(f"{label:<14}{len(files):>5}{gguf_n:>6}{human_size(size):>12}")
+            done, total = lib.quant_status(model.repo_id, files)
+            desc = short_desc(label) or "-"
+            state = f"✓全 {total}" if done == total else (f"{done}/{total}" if done else "")
+            print(_pad(label, qw) + _pad(desc, dw)
+                  + _pad(str(len(files)), 5, "right")
+                  + _pad(human_size(size), 10, "right") + "  " + state)
         print(f"\n共 {len(quants)} 个量化组。")
         print(f"下载：ggufmm get --repo {model.repo_id} --quant <标签> --yes")
         return 0
@@ -207,9 +219,31 @@ def _resolve_targets(args, cfg: Config) -> list[tuple[str, CatalogFile]]:
 
 def cmd_get(args, cfg: Config) -> int:
     targets = _resolve_targets(args, cfg)
+
+    # 本地已有的一律先剔除，避免重复下载
+    lib = LocalLibrary(cfg.model_dir)
+    pending = []
+    for repo, f in targets:
+        hit = lib.lookup(repo, f)
+        if hit is not None and hit.is_complete:
+            print(f"  跳过（已存在）：{repo} :: {f.file_name or f.path}")
+            print(f"    → {hit.path}")
+            continue
+        if hit is not None:
+            print(f"  注意：{f.file_name} 在本地有同名文件但大小不同，将重下")
+            print(f"    本地 {human_size(hit.size)} vs 清单 {human_size(f.size)}")
+        pending.append((repo, f))
+
+    if not pending:
+        print(f"\n全部 {len(targets)} 个文件都已在本地，无需下载。")
+        return 0
+
+    skipped = len(targets) - len(pending)
+    targets = pending
     total = sum(f.size for _, f in targets)
 
-    print(f"准备下载 {len(targets)} 个文件，共 {human_size(total)}")
+    print(f"\n准备下载 {len(targets)} 个文件，共 {human_size(total)}"
+          + (f"（跳过 {skipped} 个已存在）" if skipped else ""))
     for repo, f in targets:
         print(f"  {repo}")
         print(f"    {f.path}  [{f.quant_label}] {human_size(f.size)}")

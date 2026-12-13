@@ -134,6 +134,70 @@ ggufmm config --example
 
 ---
 
+## 量化档位说明
+
+每个量化标签在 CLI 和 TUI 里都会附一句说明，直接告诉你体积与质量的取舍：
+
+```
+量化        说明               文件      体积  状态
+-----------------------------------------------------
+IQ2_XXS     很小，勉强可用        2   21.8GiB
+IQ3_S       小体积，可用          2   26.8GiB
+Q4_K_M      中等，最推荐          3   33.0GiB  ✓全 3
+Q5_K_M      偏大，质量好          2   39.5GiB
+Q8_0        很大，几乎无损        4   58.1GiB
+F16         半精度无损            1  857.6MB
+```
+
+说明只描述「多大 / 多好」，不展开技术细节，最长 14 显示宽度，40 列窄屏也能同排显示。
+
+选择建议：
+
+| 场景 | 推荐 |
+|------|------|
+| 手机内存紧，先跑起来 | `Q3_K_M` / `IQ3_S` |
+| 通用，质量与体积平衡 | **`Q4_K_M`** |
+| 追求质量，不在乎体积 | `Q5_K_M` / `Q6_K` |
+| 需要几乎无损 | `Q8_0` / `F16` |
+| 只做评测基准 | `F16` / `F32` |
+
+---
+
+## 已下载检测
+
+程序会扫描 `model_dir`，记住里面已有哪些文件。再次浏览时会直接告诉你这个模型已经下载过：
+
+```bash
+$ ggufmm get --repo unsloth/Qwen4-35B-A3B-GGUF --quant Q4_K_M --yes
+  跳过（已存在）：unsloth/Qwen4-35B-A3B-GGUF :: Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00003.gguf
+    → /data/data/com.termux/files/home/models/unsloth__Qwen4-35B-A3B-GGUF/Q4_K_M/xxx.gguf
+
+全部 3 个文件都已在本地，无需下载。
+```
+
+TUI 里量化层右列显示 `已下2/3`，文件层显示 `✓已下载`。
+
+### 三种命中方式
+
+因为模型目录里常混着两类文件，检测不只认一个固定路径：
+
+| 方式 | 路径 | 场景 |
+|------|------|------|
+| 规范路径 | `MODEL_DIR/<owner>__<repo>/<path>` | ggufmm 自己下的 |
+| 同名平铺 | `MODEL_DIR/<file_name>` | 手工下载的 |
+| 子目录同名 | `MODEL_DIR/**/<file_name>` | 手工分过目录的 |
+
+命中后还会比对**文件大小**：
+
+- 大小一致 → 视为同一文件，跳过
+- 大小不同 → 标记「同名但大小不同」，仍然重新下载（不静默当成已有）
+
+`.part` 和 `.incomplete/` 里的文件不计入已下载。
+
+索引按 30 秒 TTL 缓存，下载完成后自动失效重建。
+
+---
+
 ## TUI
 
 ```
@@ -298,10 +362,11 @@ TUI 在 40×14 到 100×30 之间实测正常，小于 24×8 会显示提示而�
 ```bash
 python3 tests/test_pure.py         # 60 项：数据模型 / 查询 / 导航 / 路径安全 / 校验 / 三级兜底
 python3 tests/test_e2e_local.py    # 28 项：本地 HTTP 服务，断流续传 / 校验失败 / 磁盘预检
-python3 tests/test_tui.py          # 39 项：状态机 + 4 种尺寸真 curses 渲染（pty）
+python3 tests/test_tui.py          # 40 项：状态机 + 4 种尺寸真 curses 渲染（pty）
+python3 tests/test_library.py      # 27 项：本地已下载检测 / 量化描述长度
 ```
 
-合计 127 项。
+合计 155 项。
 
 `tests/test_tui.py` 用的是真 pty —— curses 在管道里会阻塞，必须绑 pty 才能测。
 
@@ -322,6 +387,8 @@ ggufmm/
 │   ├── verify.py              magic / size / sha256
 │   ├── paths.py               路径清洗与穿越防护
 │   ├── query.py               过滤（CLI 与 TUI 共用）
+│   ├── library.py             本地已下载检测（三种命中 + 大小比对）
+│   ├── quant_desc.py          量化档位一句话说明
 │   ├── tui.py                 三级下钻 + 下载视图
 │   ├── tui_draw.py            宽度计算 / 进度条 / 面包屑
 │   └── data/seed_catalog.json 内置种子（15 家族 / 38 模型 / 149 文件）

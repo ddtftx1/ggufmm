@@ -100,7 +100,12 @@ app.cursor = 0
 app.enter()
 check("进入量化层", app.level == LEVEL_QUANTS and app.repo == "o/qwen-7b-GGUF")
 check("3 个量化组", len(app.rows) == 3, str(len(app.rows)))
-check("量化顺序固定", [r.label for r in app.rows] == ["Q4_K_M", "Q8_0", "UNKNOWN"],
+# 量化层的 label 现在是「补空格的标签+描述」，纯标签在 payload[0]
+check("量化顺序固定",
+      [r.payload[0] for r in app.rows] == ["Q4_K_M", "Q8_0", "UNKNOWN"],
+      str([r.payload[0] for r in app.rows]))
+check("量化层带描述",
+      all(any(ord(c) > 0x2E80 for c in r.label) for r in app.rows),
       str([r.label for r in app.rows]))
 
 app.cursor = 0

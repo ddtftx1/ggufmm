@@ -30,7 +30,9 @@ from .download import (Downloader, DownloadTask, STATUS_FAILED, STATUS_SKIPPED,
                        STATUS_VERIFIED)
 from .logs import get_logger
 from .models import Catalog, CatalogFile, CatalogModel
+from .library import LocalLibrary
 from .query import Filter, list_families, list_models, model_quants
+from .quant_desc import short_desc
 from .tui_draw import (bar, breadcrumb, human_size, human_speed, pad, spinner,
                        text_width, truncate, two_col)
 
@@ -40,6 +42,9 @@ LEVEL_FAMILIES = "families"
 LEVEL_MODELS = "models"
 LEVEL_QUANTS = "quants"
 LEVEL_FILES = "files"
+
+#: 量化标签列的固定宽度，保证描述纵向对齐
+QUANT_TAG_WIDTH = 12
 
 HELP_TEXT = [
     ("ggufmm 帮助", ""),
@@ -95,6 +100,8 @@ class App:
         self.offline = offline
 
         self.store = CatalogStore(cfg)
+        #: 本地模型库，用来判断「这个文件是不是已经下过了」
+        self.library = LocalLibrary(cfg.model_dir)
         self.fetch: FetchResult | None = None
         self.status = "正在加载 catalog…"
         self.fatal = ""
@@ -160,8 +167,18 @@ class App:
         elif self.level == LEVEL_QUANTS:
             for label, files in model_quants(cat, self.repo, self.filter):
                 size = sum(f.size for f in files)
-                right = f"{len(files)} 文件  {human_size(size)}"
-                rows.append(Row(label, right, (label, files)))
+                done, total = self.library.quant_status(self.repo, files)
+                desc = short_desc(label)
+
+                # 右列：体积 [+ 已下载进度]
+                bits = [human_size(size)]
+                if done:
+                    bits.append(f"已下{done}/{total}")
+                right = "  ".join(bits)
+
+                # 标签列定宽，让描述纵向对齐；窄屏时描述由右列挤压自然截断
+                tag = pad(label, QUANT_TAG_WIDTH)
+                rows.append(Row(f"{tag}{desc}", right, (label, files)))
 
         elif self.level == LEVEL_FILES:
             hit = cat.find_model(self.repo)
@@ -170,8 +187,22 @@ class App:
                 files = model.files_of_quant(self.quant)
                 for f in files:
                     mark = "●" if self._key(self.repo, f.path) in self.marks else "○"
-                    right = f"{human_size(f.size)}  {f.kind}"
-                    rows.append(Row(f"{mark} {f.file_name or f.path}", right, f))
+                    local = self.library.lookup(self.repo, f)
+
+                    if local is None:
+                        state = ""
+                    elif local.is_complete:
+                        state = "✓已下载"
+                    else:
+                        state = "⚠大小不同"
+
+                    right = "  ".join(x for x in (human_size(f.size), state) if x)
+
+                    name = f.file_name or f.path
+                    if local is not None and local.is_complete:
+                        name = f"{name}  [{local.label()}]"
+
+                    rows.append(Row(f"{mark} {name}", right, f))
 
         self.rows = rows
         self.cursor = min(self.cursor, max(0, len(rows) - 1))
@@ -212,7 +243,11 @@ class App:
             self.rebuild()
 
         elif self.level == LEVEL_QUANTS:
-            self.quant = row.label
+            # label 现在是「补空格的标签+描述」，量化名要从 payload 里取
+            if isinstance(row.payload, tuple) and row.payload:
+                self.quant = row.payload[0]
+            else:
+                self.quant = row.label
             self.level = LEVEL_FILES
             self.cursor = 0
             self.rebuild()
@@ -269,9 +304,21 @@ class App:
             self.status = "当前没有可下载的项（在文件层选择）"
             return
 
+        # 全部已在本地 → 不排队，直接告诉用户
+        pending = [(r, f) for r, f in items
+                   if not self.library.is_downloaded(r, f)]
+        if not pending:
+            self.status = f"{len(items)} 个文件都已在本地，无需下载"
+            return
+        skipped = len(items) - len(pending)
+        items = pending
+
         self.job = DownloadJob(items=items)
         self.job.tasks = [DownloadTask(repo_id=r, file=f) for r, f in items]
-        self.status = f"开始下载 {len(items)} 个文件"
+        note = f"开始下载 {len(items)} 个文件"
+        if skipped:
+            note += f"（跳过 {skipped} 个已存在）"
+        self.status = note
 
         self.job_thread = threading.Thread(target=self._worker, args=(self.job,),
                                            daemon=True)
@@ -310,6 +357,9 @@ class App:
                 if 0 <= idx < len(self.job.tasks):
                     self.job.tasks[idx] = payload
             elif kind == "job_done" and self.job:
+                # 下载完可能新增了文件，让本地索引下次重建
+                self.library.invalidate()
+                self.rebuild()
                 self.status = self._job_summary()
 
     def _job_summary(self) -> str:
