@@ -1,0 +1,23 @@
+# 字节码与缓存
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# 虚拟环境
+.venv/
+venv/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp
+
+# 运行时产物（本地调试产生）
+*.log
+catalog.json
+catalog.meta.json
+model/
+.incomplete/

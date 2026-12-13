@@ -1,0 +1,357 @@
+# ggufmm
+
+**GGUF 模型管理器**：在 Termux / Android 上浏览、筛选、下载 GGUF 模型。
+
+只消费静态 `catalog.json`，不实时爬 HuggingFace，因此索引查询**零网络请求**、不受上游限流影响。
+
+```
+索引源  https://github.com/ddtftx1/gguf-catalog
+        └─ releases/latest/download/catalog.json
+```
+
+零第三方依赖（纯 Python 标准库），要求 **Python ≥ 3.11**。
+
+---
+
+## 它解决什么问题
+
+在手机上找 GGUF 模型通常要做这些事：打开浏览器 → 搜索 → 翻仓库 → 看有哪些量化 → 复制文件名 → 拼 resolve URL → 下载。
+
+这个工具把这些压缩成：
+
+```bash
+ggufmm list --family Qwen
+ggufmm list --repo unsloth/Qwen4-35B-A3B-GGUF
+ggufmm get --repo unsloth/Qwen4-35B-A3B-GGUF --quant Q4_K_M --yes
+```
+
+以及一个三级下钻的 TUI，方向键选到文件直接下载。
+
+---
+
+## 安装
+
+### Termux（Android）
+
+```bash
+pkg install python git -y
+git clone https://github.com/ddtftx1/ggufmm.git ~/ggufmm
+cd ~/ggufmm
+bash scripts/install.sh
+```
+
+装完后**任意目录**直接输入 `ggufmm` 即可：
+
+```bash
+cd /sdcard && ggufmm
+```
+
+### 桌面 Linux / macOS
+
+```bash
+git clone https://github.com/ddtftx1/ggufmm.git
+cd ggufmm
+python3 -m pip install --user .
+ggufmm --version
+```
+
+或免安装，源码树内直接跑：
+
+```bash
+python3 -m ggufmm list
+```
+
+### 卸载
+
+```bash
+cd ~/ggufmm && bash scripts/install.sh --uninstall
+```
+
+---
+
+## 首次运行
+
+```bash
+ggufmm
+```
+
+无参数 → 直接进 TUI。首次会拉取 catalog（约 3.3MB），之后 7 天内不再联网。
+
+如果拉取失败，会按下面顺序兜底，**不会清空已有缓存**：
+
+```
+1. 本地缓存（7 天内）      → 完全不联网
+2. 远程 catalog_url        → 校验 JSON 合法后原子落盘
+3. 内置 seed_catalog.json  → 断网也能打开 TUI
+```
+
+---
+
+## CLI
+
+```bash
+# 家族总览（默认层）
+ggufmm list
+
+# 展开到模型层
+ggufmm list --family Qwen --models
+ggufmm list --grep 7B
+
+# 单个仓库的量化分组（最常用）
+ggufmm list --repo unsloth/Qwen4-35B-A3B-GGUF
+
+# 全站某量化的所有文件
+ggufmm list --quant Q4_K_M --files
+
+# 下载：精确文件
+ggufmm get --repo owner/name --file Q4_K_M/xxx.gguf --yes
+
+# 下载：某量化的全部文件
+ggufmm get --repo owner/name --quant Q4_K_M --yes
+
+# 校验本地文件（strict 会算全量 sha256）
+ggufmm verify ~/model/owner__name/Q4_K_M/xxx.gguf --strict
+
+# 强制刷新索引
+ggufmm refresh
+
+# 环境自检
+ggufmm doctor
+
+# 查看生效配置 / 配置模板
+ggufmm config
+ggufmm config --example
+```
+
+### `list` 的四个展开深度
+
+| 参数 | 输出层 |
+|------|--------|
+| 无 | 家族（约 15 行） |
+| `--models`，或 `--family` / `--quant` / `--grep` | 模型 |
+| `--files` | 文件明细（含 sha256） |
+| `--repo <owner/name>` | 该仓库的量化分组 |
+
+---
+
+## TUI
+
+```
+ggufmm            # 或 ggufmm tui
+```
+
+三级下钻：`families → models → quants → files`
+
+```
+┌──────────────────────────────────────────────────────────────────────┐
+│ ggufmm · families              全部模型 › Qwen › Qwen4-35B-A3B       │
+├──────────────────────────────────────────────────────────────────────┤
+│ Qwen                                195 模型  4603 文件  53.3TiB   █ │
+│ Gemma                                41 模型   695 文件   6.3TiB     │
+│ DeepSeek                             22 模型   534 文件  21.2TiB     │
+│ GLM                                   8 模型   337 文件  13.4TiB     │
+│ 其他/未归类                         185 模型  2241 文件  23.8TiB     │
+├──────────────────────────────────────────────────────────────────────┤
+│ 本地缓存 · 缓存 0.0 天，未超过 7 天                        缓存 7天   │
+│ Enter进入 ←返回 ↑↓移动 /搜索 d下载 r刷新 ?帮助 q退出                 │
+└──────────────────────────────────────────────────────────────────────┘
+```
+
+### 按键
+
+| 键 | 作用 |
+|----|------|
+| `Enter` | 进入下一层；文件层＝下载当前项 |
+| `←` `h` `Backspace` | 返回上一层 |
+| `↑` `↓` `k` `j` | 移动 |
+| `PgUp` `PgDn` | 翻 10 行 |
+| `g` `G` | 首行 / 末行 |
+| `/` | 搜索当前层（Esc 取消） |
+| `Space` | 标记 / 取消标记（文件层） |
+| `a` | 标记整个列表（文件层） |
+| `c` | 清空标记 |
+| `d` | 下载（有标记则批量） |
+| `r` | 强制刷新 catalog |
+| `?` `i` | 帮助 |
+| `q` / `Esc` | 返回上一层；家族层退出 |
+| `Q` | 直接退出 |
+
+---
+
+## 下载行为
+
+```
+1. 目标已存在且校验通过        → 跳过，不发请求
+2. 磁盘剩余 ≥ 文件大小 × 1.10  → 否则直接失败并说明
+3. 下载到 MODEL_DIR/.incomplete/<owner>__<repo>/<path>
+4. 校验（quick: magic+size / strict: +sha256）
+5. os.replace() 原子移入 MODEL_DIR/<owner>__<repo>/<path>
+6. 中断或校验失败 → .part 原样保留，下次 Range 续传
+```
+
+几条硬约束：
+
+- **不删除 `.part`**：中断、校验失败都保留，下次从断点继续
+- **不绕过校验**：`quick` 也至少验 GGUF magic + 字节数
+- `kind == "raw"` 的文件不做 magic 校验（它本来就不是 GGUF）
+- 跨文件系统 `os.replace` 失败时退化为「复制 + 重命名」
+
+落盘结构：
+
+```
+~/model/
+├── unsloth__Qwen4-35B-A3B-GGUF/
+│   └── Q4_K_M/
+│       └── Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00003.gguf
+└── .incomplete/                     ← 未完成的下载在这里
+    └── unsloth__Qwen4-35B-A3B-GGUF/
+        └── Q4_K_M/
+            └── ....part
+```
+
+---
+
+## 配置
+
+优先级：**默认值 < 配置文件 < 环境变量 < 命令行**
+
+配置文件查找顺序：`$XDG_CONFIG_HOME/ggufmm/config.toml` → `config.json` → 当前目录 `config.toml`
+
+```toml
+model_dir = "~/model"
+cache_dir = "~/.cache/ggufmm"
+
+catalog_url = "https://github.com/ddtftx1/gguf-catalog/releases/latest/download/catalog.json"
+cache_ttl_days = 7
+max_concurrent = 1
+verify_mode = "quick"        # quick | strict
+
+http_timeout = 30
+max_retries = 3
+user_agent = "ggufmm/0.2 (+llama.cpp; termux)"
+
+tui_default = true
+```
+
+### 环境变量
+
+| 变量 | 作用 |
+|------|------|
+| `GGUFMM_MODEL_DIR` | 模型目录 |
+| `GGUFMM_CACHE_DIR` | 缓存目录 |
+| `GGUFMM_CATALOG_URL` | 覆盖 catalog 地址 |
+| `GGUFMM_TTL_DAYS` | 缓存天数 |
+| `GGUFMM_VERIFY_MODE` | quick / strict |
+| `GGUFMM_HOME` | 启动器指向的程序目录 |
+
+### 命令行覆盖
+
+```bash
+ggufmm --model-dir /sdcard/models list
+ggufmm --cache-dir /sdcard/.ggufmm refresh
+ggufmm --catalog-url https://example.com/catalog.json refresh
+ggufmm --offline list
+```
+
+---
+
+## 换成你自己的索引
+
+`catalog.json` 是纯数据，任何人都可以自己生成一份。格式见
+[gguf-catalog](https://github.com/ddtftx1/gguf-catalog)，schema 版本为 `1`：
+
+```
+family : name, downloads, models[]
+model  : repo_id, downloads, likes, last_modified, sha, files[]
+file   : path, file_name, size, kind(gguf|raw), quant_label, quant_raw, sha256
+```
+
+程序**不做任何二次解析**：家族名直接取 `family.name`，量化标签直接取 `quant_label`，
+文件类型直接取 `kind`。不存在"从仓库名猜家族"或"从文件名猜量化"的逻辑。
+
+指向自己的：
+
+```bash
+ggufmm --catalog-url https://your.host/catalog.json refresh
+```
+
+---
+
+## 兼容性
+
+| 环境 | 状态 |
+|------|------|
+| Termux (Android, Python 3.14) | ✅ 主要目标平台，实测通过 |
+| Debian/Ubuntu (Python 3.11+) | ✅ |
+| macOS | ✅ 需要 `import curses` 可用（系统自带） |
+| Windows | ⚠️ CLI 可用，TUI 需要 `windows-curses` |
+| Python 3.10 及以下 | ❌ 缺 `tomllib` |
+
+TUI 在 40×14 到 100×30 之间实测正常，小于 24×8 会显示提示而非崩溃。
+
+---
+
+## 测试
+
+全部离线，不访问任何外部站点。
+
+```bash
+python3 tests/test_pure.py         # 60 项：数据模型 / 查询 / 导航 / 路径安全 / 校验 / 三级兜底
+python3 tests/test_e2e_local.py    # 28 项：本地 HTTP 服务，断流续传 / 校验失败 / 磁盘预检
+python3 tests/test_tui.py          # 39 项：状态机 + 4 种尺寸真 curses 渲染（pty）
+```
+
+合计 127 项。
+
+`tests/test_tui.py` 用的是真 pty —— curses 在管道里会阻塞，必须绑 pty 才能测。
+
+---
+
+## 项目结构
+
+```
+ggufmm/
+├── bin/ggufmm                 源码树内直接运行的入口
+├── ggufmm/
+│   ├── cli.py                 7 个子命令
+│   ├── config.py              配置（含 seed 路径常量）
+│   ├── models.py              catalog 只读数据模型
+│   ├── catalog_store.py       三级兜底 + TTL + 原子落盘
+│   ├── net.py                 HTTP / Range 续传 / 429 退避
+│   ├── download.py            .part → 校验 → 原子落盘
+│   ├── verify.py              magic / size / sha256
+│   ├── paths.py               路径清洗与穿越防护
+│   ├── query.py               过滤（CLI 与 TUI 共用）
+│   ├── tui.py                 三级下钻 + 下载视图
+│   ├── tui_draw.py            宽度计算 / 进度条 / 面包屑
+│   └── data/seed_catalog.json 内置种子（15 家族 / 38 模型 / 149 文件）
+├── scripts/
+│   ├── install.sh             安装/卸载启动器
+│   └── make_seed.py           从完整 catalog 生成种子
+├── tests/
+└── pyproject.toml
+```
+
+---
+
+## 故障排查
+
+| 现象 | 原因 | 处理 |
+|------|------|------|
+| `catalog 加载失败` | 网络不通且无种子 | 检查网络；确认 `ggufmm/data/seed_catalog.json` 存在 |
+| `schema 版本不支持` | catalog 结构升级 | 升级 ggufmm |
+| `TUI 启动失败` | `TERM` 不对 | 改用 `ggufmm list`；或 `export TERM=xterm-256color` |
+| 下载停在 0% | 上游限流 | 等一会重试，`.part` 会续传 |
+| `磁盘空间不足` | 剩余 < 大小×1.1 | 清理后重试，`.part` 保留 |
+| 中文搜索没反应 | 输入法未注入 curses | 用 CLI 的 `--grep` |
+| `ggufmm: 程序目录无效` | 项目被移动过 | 到新位置重跑 `bash scripts/install.sh` |
+
+---
+
+## 相关项目
+
+- [gguf-catalog](https://github.com/ddtftx1/gguf-catalog) —— 本工具的索引数据源
+
+## 许可
+
+MIT

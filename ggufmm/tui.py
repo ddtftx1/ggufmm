@@ -1,0 +1,726 @@
+"""三级下钻 TUI（curses，零第三方依赖）。
+
+层级：families → models → quants → files
+  Enter  进入下一层 / 下载选中项
+  ←/h    返回上一层
+  ↑↓jk   移动
+  g/G    首/尾
+  /      搜索（当前层过滤）
+  Space  标记（文件层多选）
+  d      下载（已标记则批量，否则当前项）
+  r      刷新 catalog
+  ?      帮助
+  q      退出（文件层多选时先清标记）
+
+业务逻辑全部走 query / download / catalog_store，TUI 自身不重新解析任何数据。
+"""
+
+from __future__ import annotations
+
+import curses
+import queue
+import threading
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from .catalog_store import CatalogError, CatalogStore, FetchResult
+from .config import Config
+from .download import (Downloader, DownloadTask, STATUS_FAILED, STATUS_SKIPPED,
+                       STATUS_VERIFIED)
+from .logs import get_logger
+from .models import Catalog, CatalogFile, CatalogModel
+from .query import Filter, list_families, list_models, model_quants
+from .tui_draw import (bar, breadcrumb, human_size, human_speed, pad, spinner,
+                       text_width, truncate, two_col)
+
+log = get_logger("tui")
+
+LEVEL_FAMILIES = "families"
+LEVEL_MODELS = "models"
+LEVEL_QUANTS = "quants"
+LEVEL_FILES = "files"
+
+HELP_TEXT = [
+    ("ggufmm 帮助", ""),
+    ("", ""),
+    ("导航", ""),
+    ("  Enter", "进入下一层（文件层＝下载选中项）"),
+    ("  ← / h / Backspace", "返回上一层"),
+    ("  ↑ ↓ / k j", "上下移动"),
+    ("  PgUp / PgDn", "翻页"),
+    ("  g / G", "跳到首行 / 末行"),
+    ("", ""),
+    ("操作", ""),
+    ("  /", "搜索（当前层过滤，Esc 取消）"),
+    ("  Space", "标记/取消标记（文件层多选）"),
+    ("  a", "标记当前列表全部（文件层）"),
+    ("  c", "清空标记"),
+    ("  d", "下载（有标记则批量，否则当前项）"),
+    ("  r", "强制刷新 catalog"),
+    ("  i", "查看当前项详情"),
+    ("", ""),
+    ("退出", ""),
+    ("  q / Esc", "返回上一层；在 families 层退出"),
+    ("  Q", "直接退出"),
+    ("", ""),
+    ("按任意键返回", ""),
+]
+
+
+@dataclass(slots=True)
+class Row:
+    """列表里的一行，携带跳转所需的原始对象。"""
+    label: str
+    right: str = ""
+    payload: object | None = None
+
+
+@dataclass(slots=True)
+class DownloadJob:
+    """后台下载任务。"""
+    items: list[tuple[str, CatalogFile]]
+    tasks: list[DownloadTask] = field(default_factory=list)
+    current: int = 0
+    done: bool = False
+    cancelled: bool = False
+    error: str = ""
+
+
+class App:
+    def __init__(self, cfg: Config, *, force_refresh: bool = False,
+                 offline: bool = False) -> None:
+        self.cfg = cfg
+        self.force_refresh = force_refresh
+        self.offline = offline
+
+        self.store = CatalogStore(cfg)
+        self.fetch: FetchResult | None = None
+        self.status = "正在加载 catalog…"
+        self.fatal = ""
+
+        self.level = LEVEL_FAMILIES
+        self.family: str = ""
+        self.repo: str = ""
+        self.quant: str = ""
+
+        self.filter = Filter()
+        self.searching = False
+        self.search_buf = ""
+
+        self.rows: list[Row] = []
+        self.cursor = 0
+        self.offset = 0
+        self.marks: set[str] = set()      # (repo|path) 形式
+
+        self.job: DownloadJob | None = None
+        self.job_q: queue.Queue = queue.Queue()
+        self.job_thread: threading.Thread | None = None
+
+        self.show_help = False
+        self.tick = 0
+
+    # ---------------------------------------------------------- catalog
+    def load_catalog(self) -> None:
+        try:
+            self.fetch = self.store.load(force_refresh=self.force_refresh,
+                                         offline=self.offline,
+                                         on_status=self._on_status)
+            self.status = f"{self.fetch.origin_label} · {self.fetch.detail}"
+        except CatalogError as exc:
+            self.fatal = str(exc)
+            self.status = "catalog 加载失败"
+
+    def _on_status(self, msg: str) -> None:
+        self.status = msg
+
+    @property
+    def catalog(self) -> Catalog:
+        return self.fetch.catalog if self.fetch else Catalog()
+
+    # ---------------------------------------------------------- 列表构建
+    def rebuild(self) -> None:
+        cat = self.catalog
+        rows: list[Row] = []
+
+        if self.level == LEVEL_FAMILIES:
+            for fam in list_families(cat, self.filter):
+                right = (f"{len(fam.models)} 模型  "
+                         f"{fam.file_count} 文件  {human_size(fam.total_size)}")
+                rows.append(Row(fam.name, right, fam))
+
+        elif self.level == LEVEL_MODELS:
+            for fam, m in list_models(cat, self.filter):
+                if self.family and fam.name != self.family:
+                    continue
+                right = (f"{len(m.files)} 文件  "
+                         f"{len(m.quant_labels())} 量化  {human_size(m.total_size())}")
+                rows.append(Row(m.repo_id, right, m))
+
+        elif self.level == LEVEL_QUANTS:
+            for label, files in model_quants(cat, self.repo, self.filter):
+                size = sum(f.size for f in files)
+                right = f"{len(files)} 文件  {human_size(size)}"
+                rows.append(Row(label, right, (label, files)))
+
+        elif self.level == LEVEL_FILES:
+            hit = cat.find_model(self.repo)
+            if hit:
+                _, model = hit
+                files = model.files_of_quant(self.quant)
+                for f in files:
+                    mark = "●" if self._key(self.repo, f.path) in self.marks else "○"
+                    right = f"{human_size(f.size)}  {f.kind}"
+                    rows.append(Row(f"{mark} {f.file_name or f.path}", right, f))
+
+        self.rows = rows
+        self.cursor = min(self.cursor, max(0, len(rows) - 1))
+        if self.cursor < 0:
+            self.cursor = 0
+
+    @staticmethod
+    def _key(repo: str, path: str) -> str:
+        return f"{repo}|{path}"
+
+    # ---------------------------------------------------------- 面包屑
+    def crumbs(self) -> list[str]:
+        parts = ["全部模型"]
+        if self.family:
+            parts.append(self.family)
+        if self.repo:
+            parts.append(self.repo.split("/")[-1])
+        if self.quant:
+            parts.append(self.quant)
+        return parts
+
+    # ---------------------------------------------------------- 导航
+    def enter(self) -> None:
+        if not self.rows:
+            return
+        row = self.rows[self.cursor]
+
+        if self.level == LEVEL_FAMILIES:
+            self.family = row.label
+            self.level = LEVEL_MODELS
+            self.cursor = 0
+            self.rebuild()
+
+        elif self.level == LEVEL_MODELS:
+            self.repo = row.label
+            self.level = LEVEL_QUANTS
+            self.cursor = 0
+            self.rebuild()
+
+        elif self.level == LEVEL_QUANTS:
+            self.quant = row.label
+            self.level = LEVEL_FILES
+            self.cursor = 0
+            self.rebuild()
+
+        elif self.level == LEVEL_FILES:
+            self.download_current()
+
+    def back(self) -> bool:
+        """返回上一层。返回 False 表示已在顶层。"""
+        if self.level == LEVEL_FILES:
+            self.level = LEVEL_QUANTS
+            self.quant = ""
+            self.cursor = 0
+            self.rebuild()
+            return True
+        if self.level == LEVEL_QUANTS:
+            self.level = LEVEL_MODELS
+            self.repo = ""
+            self.cursor = 0
+            self.rebuild()
+            return True
+        if self.level == LEVEL_MODELS:
+            self.level = LEVEL_FAMILIES
+            self.family = ""
+            self.cursor = 0
+            self.rebuild()
+            return True
+        return False
+
+    # ---------------------------------------------------------- 下载
+    def selected_files(self) -> list[tuple[str, CatalogFile]]:
+        if self.marks and self.repo:
+            hit = self.catalog.find_model(self.repo)
+            if not hit:
+                return []
+            _, model = hit
+            out = []
+            for f in model.files:
+                if self._key(self.repo, f.path) in self.marks:
+                    out.append((self.repo, f))
+            return out
+        if self.level == LEVEL_FILES and self.rows:
+            row = self.rows[self.cursor]
+            if isinstance(row.payload, CatalogFile):
+                return [(self.repo, row.payload)]
+        return []
+
+    def download_current(self) -> None:
+        if self.job and not self.job.done:
+            self.status = "已有下载在进行中"
+            return
+        items = self.selected_files()
+        if not items:
+            self.status = "当前没有可下载的项（在文件层选择）"
+            return
+
+        self.job = DownloadJob(items=items)
+        self.job.tasks = [DownloadTask(repo_id=r, file=f) for r, f in items]
+        self.status = f"开始下载 {len(items)} 个文件"
+
+        self.job_thread = threading.Thread(target=self._worker, args=(self.job,),
+                                           daemon=True)
+        self.job_thread.start()
+
+    def _worker(self, job: DownloadJob) -> None:
+        dl = Downloader(self.cfg)
+
+        def on_progress(task: DownloadTask) -> None:
+            self.job_q.put(("progress", task))
+
+        try:
+            for i, (repo, f) in enumerate(job.items):
+                if job.cancelled:
+                    break
+                job.current = i
+                task = dl.fetch(repo, f, progress=on_progress,
+                                cancel=lambda: job.cancelled)
+                job.tasks[i] = task
+                self.job_q.put(("task_done", task))
+        except Exception as exc:  # 兜住，避免线程静默死掉
+            log.exception("下载线程异常")
+            job.error = str(exc)
+        finally:
+            job.done = True
+            self.job_q.put(("job_done", None))
+
+    def drain_queue(self) -> None:
+        while True:
+            try:
+                kind, payload = self.job_q.get_nowait()
+            except queue.Empty:
+                return
+            if kind == "progress" and self.job:
+                idx = self.job.current
+                if 0 <= idx < len(self.job.tasks):
+                    self.job.tasks[idx] = payload
+            elif kind == "job_done" and self.job:
+                self.status = self._job_summary()
+
+    def _job_summary(self) -> str:
+        if not self.job:
+            return ""
+        tasks = self.job.tasks
+        ok = sum(1 for t in tasks if t.status in (STATUS_VERIFIED, STATUS_SKIPPED))
+        fail = sum(1 for t in tasks if t.status == STATUS_FAILED)
+        if self.job.error:
+            return f"下载线程出错：{self.job.error}"
+        return f"下载结束：成功 {ok}，失败 {fail}（共 {len(tasks)}）"
+
+    # ---------------------------------------------------------- 搜索
+    def apply_search(self) -> None:
+        kw = self.search_buf.strip()
+        if self.level == LEVEL_FAMILIES:
+            self.filter = Filter(keyword="")
+            # 家族层不用 keyword，改用本身名字过滤：直接过滤 rows
+        else:
+            self.filter = Filter(keyword=kw)
+        self.rebuild()
+        if self.level == LEVEL_FAMILIES and kw:
+            self.rows = [r for r in self.rows if kw.lower() in r.label.lower()]
+            self.cursor = 0
+        self.status = f"过滤「{kw}」→ {len(self.rows)} 项" if kw else "已清除过滤"
+
+
+# ------------------------------------------------------------------ 渲染
+def _add(stdscr: curses.window, y: int, x: int, text: str, maxw: int,
+         attr: int = 0) -> None:
+    """安全写入。
+
+    curses 在「最后一行的最后一列」写入会返回 ERR（终端的自动换行机制），
+    因此所有贴边绘制都必须留 1 列，并且忽略 ERR 而不是让整帧崩掉。
+    """
+    if maxw <= 0 or not text:
+        return
+    try:
+        stdscr.addnstr(y, x, text, maxw, attr)
+    except curses.error:
+        pass
+
+
+def draw(stdscr: curses.window, app: App) -> None:
+    stdscr.erase()
+    h, w = stdscr.getmaxyx()
+    if h < 8 or w < 24:
+        _draw_too_small(stdscr, h, w)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
+    if app.show_help:
+        _draw_help(stdscr, h, w)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
+    if app.fatal:
+        _draw_fatal(stdscr, h, w, app)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
+    # 右边留 1 列，规避最后一列写入 ERR
+    usable = w - 1
+    top = 0
+
+    # ---- 第 1 行：标题 + 面包屑 ----
+    title = f"ggufmm · {app.level}"
+    crumb = breadcrumb(app.crumbs(), max(0, usable - text_width(title) - 4))
+    _add(stdscr, top, 0, two_col(title, crumb, usable), usable, curses.A_BOLD)
+    top += 1
+
+    # ---- 第 2 行：分隔线 ----
+    _add(stdscr, top, 0, "─" * usable, usable, curses.A_DIM)
+    top += 1
+
+    # ---- 主体 ----
+    footer_lines = 3 if app.job else 2
+    body_h = max(0, h - top - footer_lines)
+
+    if not app.rows:
+        hint = "（空）"
+        if app.level == LEVEL_FILES:
+            hint = "（该量化下没有文件）"
+        elif app.level == LEVEL_QUANTS:
+            hint = "（该模型没有可用量化）"
+        _add(stdscr, top + 1, 2, hint, max(0, usable - 2), curses.A_DIM)
+    else:
+        _draw_rows(stdscr, top, body_h, usable, app)
+
+    top += body_h
+
+    # ---- 下载视图 ----
+    if app.job:
+        top = _draw_job(stdscr, top, usable, app, h)
+
+    # ---- 状态行 ----
+    if top < h - 1:
+        info = f"缓存 {app.cfg.cache_ttl_days:g}天"
+        if app.fetch:
+            info = f"{app.fetch.origin_label} · " + info
+        _add(stdscr, top, 0, two_col(app.status, info, usable), usable, curses.A_DIM)
+        top += 1
+
+    # ---- 快捷键行 ----
+    if top < h:
+        keys = _key_hint(app)
+        _add(stdscr, top, 0, pad(keys, usable), usable, curses.A_REVERSE)
+
+    try:
+        stdscr.refresh()
+    except curses.error:
+        pass
+
+
+def _key_hint(app: App) -> str:
+    if app.job and not app.job.done:
+        return " 下载中…  Esc 取消 / q 退出后仍会续传"
+    if app.level == LEVEL_FILES:
+        return " Enter下载 ←返回 Space标记 a全选 d下载 /搜索 ?帮助 q退出"
+    return " Enter进入 ←返回 ↑↓移动 /搜索 d下载 r刷新 ?帮助 q退出"
+
+
+def _draw_rows(stdscr: curses.window, top: int, body_h: int, w: int, app: App) -> None:
+    total = len(app.rows)
+
+    # 滚动窗口
+    if app.cursor < app.offset:
+        app.offset = app.cursor
+    elif app.cursor >= app.offset + body_h:
+        app.offset = app.cursor - body_h + 1
+    app.offset = max(0, min(app.offset, max(0, total - body_h)))
+
+    for i in range(body_h):
+        idx = app.offset + i
+        if idx >= total:
+            break
+        row = app.rows[idx]
+        selected = (idx == app.cursor)
+
+        label = row.label
+        avail = w - text_width(row.right) - 3
+        if avail < 6:
+            line = truncate(label, w)
+        else:
+            line = pad(truncate(label, avail), avail) + "  " + row.right
+            line = truncate(line, w)
+
+        attr = curses.A_REVERSE if selected else curses.A_NORMAL
+        _add(stdscr, top + i, 0, pad(line, w), w, attr)
+
+    # 滚动条（画在最右列 = w，调用方已把 w 设为 usable）
+    if total > body_h and body_h > 1:
+        thumb_h = max(1, int(body_h * body_h / total))
+        max_off = max(1, total - body_h)
+        thumb_top = int((body_h - thumb_h) * app.offset / max_off)
+        for i in range(body_h):
+            if thumb_top <= i < thumb_top + thumb_h:
+                _add(stdscr, top + i, w - 1, "█", 1, curses.A_DIM)
+
+
+def _draw_job(stdscr: curses.window, top: int, w: int, app: App, h: int) -> int:
+    job = app.job
+    if job is None:
+        return top
+
+    _add(stdscr, top, 0, "─" * w, w, curses.A_DIM)
+    top += 1
+
+    if top >= h:
+        return top
+
+    if job.done:
+        _add(stdscr, top, 0, pad(truncate(app._job_summary(), w), w), w, curses.A_BOLD)
+        return top + 1
+
+    cur = job.current
+    total_n = len(job.tasks)
+    task = job.tasks[cur] if 0 <= cur < total_n else None
+
+    if task is None:
+        _add(stdscr, top, 0, "准备中…", w, curses.A_DIM)
+        return top + 1
+
+    ratio = task.progress_ratio()
+    pct = int(ratio * 100)
+    spin = spinner(app.tick)
+
+    line1 = f"{spin} [{cur+1}/{total_n}] {truncate(task.display_name, max(10, w - 20))}"
+    _add(stdscr, top, 0, pad(line1, w), w, curses.A_BOLD)
+    top += 1
+
+    if top >= h:
+        return top
+
+    bar_w = max(8, min(w - 34, 40))
+    speed = human_speed(task.speed_bps)
+    detail = (f"{bar(ratio, bar_w)} {pct:3d}%  "
+              f"{human_size(task.bytes_done)}/{human_size(task.bytes_total)}  {speed}")
+    _add(stdscr, top, 0, truncate(detail, w), w, curses.A_NORMAL)
+
+    return top + 1
+
+
+def _draw_help(stdscr: curses.window, h: int, w: int) -> None:
+    usable = w - 1
+    _add(stdscr, 0, 0, pad("帮助", usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+    for i, (k, v) in enumerate(HELP_TEXT[1:], start=2):
+        if i >= h - 1:
+            break
+        if not v:
+            _add(stdscr, i, 2, truncate(k, usable - 2), usable - 2, curses.A_BOLD)
+            continue
+        line = pad("  " + k, 24) + v
+        _add(stdscr, i, 2, truncate(line, usable - 2), usable - 2)
+
+
+def _draw_fatal(stdscr: curses.window, h: int, w: int, app: App) -> None:
+    usable = w - 1
+    _add(stdscr, 0, 0, pad("ggufmm · catalog 加载失败", usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+    lines = str(app.fatal).splitlines() or ["未知错误"]
+    for i, line in enumerate(lines[: h - 4], start=2):
+        _add(stdscr, i, 2, truncate(line, usable - 2), usable - 2)
+    _add(stdscr, h - 2, 2, "按 q 退出；检查网络或 --catalog-url",
+         usable - 2, curses.A_DIM)
+
+
+def _draw_too_small(stdscr: curses.window, h: int, w: int) -> None:
+    usable = w - 1
+    msg = f"窗口太小（{w}×{h}），至少需要 24×8"
+    _add(stdscr, 0, 0, truncate(msg, usable), usable, curses.A_BOLD)
+    _add(stdscr, 1, 0, "按 q 退出", usable, curses.A_DIM)
+
+
+# ------------------------------------------------------------------ 事件循环
+def _handle_key(app: App, ch: int) -> bool:
+    """返回 False 表示退出。"""
+    if app.show_help:
+        app.show_help = False
+        return True
+
+    if app.searching:
+        if ch in (27,):                      # Esc
+            app.searching = False
+            app.search_buf = ""
+            app.filter = Filter()
+            app.rebuild()
+            app.status = "已取消搜索"
+        elif ch in (10, 13, curses.KEY_ENTER):
+            app.searching = False
+            app.apply_search()
+        elif ch in (curses.KEY_BACKSPACE, 127, 8):
+            app.search_buf = app.search_buf[:-1]
+        elif 32 <= ch < 127:
+            app.search_buf += chr(ch)
+        return True
+
+    if ch in (ord("q"),):
+        if app.level == LEVEL_FAMILIES and not app.marks:
+            return False
+        if app.marks:
+            app.marks.clear()
+            app.status = "已清空标记"
+            app.rebuild()
+            return True
+        if not app.back():
+            return False
+        return True
+
+    if ch in (ord("Q"),):
+        return False
+
+    if ch in (27, curses.KEY_LEFT, ord("h"), curses.KEY_BACKSPACE, 127):
+        if not app.back():
+            return False
+        return True
+
+    if ch in (curses.KEY_UP, ord("k")):
+        app.cursor = max(0, app.cursor - 1)
+        return True
+
+    if ch in (curses.KEY_DOWN, ord("j")):
+        app.cursor = min(max(0, len(app.rows) - 1), app.cursor + 1)
+        return True
+
+    if ch == curses.KEY_PPAGE:
+        app.cursor = max(0, app.cursor - 10)
+        return True
+
+    if ch == curses.KEY_NPAGE:
+        app.cursor = min(max(0, len(app.rows) - 1), app.cursor + 10)
+        return True
+
+    if ch == ord("g"):
+        app.cursor = 0
+        return True
+
+    if ch == ord("G"):
+        app.cursor = max(0, len(app.rows) - 1)
+        return True
+
+    if ch in (10, 13, curses.KEY_ENTER, curses.KEY_RIGHT, ord("l")):
+        app.enter()
+        return True
+
+    if ch == ord("/"):
+        app.searching = True
+        app.search_buf = app.filter.keyword
+        return True
+
+    if ch == ord(" "):
+        if app.level == LEVEL_FILES and app.rows:
+            row = app.rows[app.cursor]
+            if isinstance(row.payload, CatalogFile):
+                key = App._key(app.repo, row.payload.path)
+                if key in app.marks:
+                    app.marks.discard(key)
+                else:
+                    app.marks.add(key)
+                app.rebuild()
+        return True
+
+    if ch == ord("a"):
+        if app.level == LEVEL_FILES:
+            for row in app.rows:
+                if isinstance(row.payload, CatalogFile):
+                    app.marks.add(App._key(app.repo, row.payload.path))
+            app.status = f"已标记 {len(app.marks)} 个文件"
+            app.rebuild()
+        return True
+
+    if ch == ord("c"):
+        app.marks.clear()
+        app.status = "已清空标记"
+        app.rebuild()
+        return True
+
+    if ch == ord("d"):
+        app.download_current()
+        return True
+
+    if ch == ord("r"):
+        app.status = "正在刷新 catalog…"
+        app.load_catalog()
+        app.rebuild()
+        return True
+
+    if ch in (ord("?"), ord("i")):
+        app.show_help = True
+        return True
+
+    return True
+
+
+def _main(stdscr: curses.window, app: App) -> int:
+    curses.curs_set(0)
+    stdscr.keypad(True)
+    try:
+        curses.start_color()
+        curses.use_default_colors()
+    except curses.error:
+        pass
+
+    stdscr.timeout(120)     # 非阻塞读，保证进度条能刷新
+
+    while True:
+        app.drain_queue()
+        app.tick += 1
+        draw(stdscr, app)
+
+        try:
+            ch = stdscr.getch()
+        except curses.error:
+            ch = -1
+
+        if ch == -1:
+            continue
+
+        if not _handle_key(app, ch):
+            if app.job and not app.job.done:
+                app.job.cancelled = True
+            return 0
+
+
+def run_tui(cfg: Config, *, force_refresh: bool = False, offline: bool = False) -> int:
+    import os
+    # 共享存储上的 curses 有时缺少 TERM，退化为 dumb 也能跑
+    if not os.environ.get("TERM"):
+        os.environ["TERM"] = "xterm-256color"
+
+    app = App(cfg, force_refresh=force_refresh, offline=offline)
+    app.load_catalog()
+    app.rebuild()
+
+    try:
+        return curses.wrapper(_main, app)
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        if isinstance(exc, curses.error):
+            print("TUI 启动失败：当前终端不支持 curses 全屏（TERM 不正确？）")
+            print("可以改用 CLI：ggufmm list / ggufmm get")
+            return 2
+        raise

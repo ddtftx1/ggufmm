@@ -1,0 +1,507 @@
+"""ggufmm 命令行入口。
+
+子命令：
+  list     列出 family / model / file（支持 --family --repo --quant --kind --grep）
+  get      按 --repo + --file 精确下载（或 --repo + --quant 批量）
+  verify   校验本地文件
+  refresh  强制刷新 catalog
+  doctor   环境自检
+  config   查看生效配置
+  tui      进入三级下钻界面（无参数时默认）
+"""
+
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+from pathlib import Path
+
+from . import __version__
+from .catalog_store import CatalogError, CatalogStore
+from .config import CONFIG_EXAMPLE, Config, load_config
+from .download import Downloader, report_line
+from .logs import get_logger, setup_logging
+from .models import KIND_GGUF, CatalogFile
+from .net import human_size
+from .paths import UnsafePathError, target_path
+from .query import (Filter, list_families, list_models, model_quants,
+                    query_files, summarize)
+from .verify import verify_file
+
+log = get_logger("cli")
+
+
+# ---------------------------------------------------------------- 工具
+def _print_header(cfg: Config, fr) -> None:
+    print(f"ggufmm {__version__}  ·  {fr.origin_label}")
+    print(f"  {summarize(fr.catalog)}")
+    meta_bits = []
+    if fr.catalog.generated_at:
+        meta_bits.append(f"生成于 {fr.catalog.generated_at}")
+    if fr.catalog.source:
+        meta_bits.append(f"源 {fr.catalog.source}")
+    if fr.detail:
+        meta_bits.append(fr.detail)
+    if meta_bits:
+        print("  " + "  ·  ".join(meta_bits))
+    print(f"  模型目录 {cfg.model_dir}")
+    print()
+
+
+def _filter_from_args(args) -> Filter:
+    return Filter(
+        family=getattr(args, "family", "") or "",
+        quant=getattr(args, "quant", "") or "",
+        kind=getattr(args, "kind", "") or "",
+        keyword=getattr(args, "grep", "") or "",
+        gguf_only=bool(getattr(args, "gguf_only", False)),
+    )
+
+
+def _load(args, cfg: Config, *, force: bool = False):
+    store = CatalogStore(cfg)
+    try:
+        return store.load(force_refresh=force, offline=getattr(args, "offline", False))
+    except CatalogError as exc:
+        print(f"错误：{exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
+
+# ---------------------------------------------------------------- list
+def cmd_list(args, cfg: Config) -> int:
+    fr = _load(args, cfg)
+    cat = fr.catalog
+    flt = _filter_from_args(args)
+    _print_header(cfg, fr)
+
+    # ---- 单仓库：量化分组视图 ----
+    if getattr(args, "repo", ""):
+        hit = cat.find_model(args.repo)
+        if not hit:
+            hits = [m.repo_id for _, m in cat.iter_models()
+                    if args.repo.lower() in m.repo_id.lower()]
+            print(f"没有精确匹配的仓库 {args.repo}")
+            if hits:
+                print("相近的：" + "、".join(hits[:5]))
+            return 2
+        fam, model = hit
+        print(f"[{fam.name}] {model.repo_id}")
+        print(f"  {len(model.files)} 文件  {human_size(model.total_size())}  "
+              f"下载 {model.downloads}  喜欢 {model.likes}")
+        print(f"  更新时间 {model.last_modified}")
+        print()
+        quants = model_quants(cat, model.repo_id, flt)
+        if not quants:
+            print("  （没有可用量化）")
+            return 0
+        print(f"{'量化':<14}{'文件':>5}{'GGUF':>6}{'体积':>12}")
+        print("-" * 40)
+        for label, files in quants:
+            gguf_n = sum(1 for f in files if f.kind == "gguf")
+            size = sum(f.size for f in files)
+            print(f"{label:<14}{len(files):>5}{gguf_n:>6}{human_size(size):>12}")
+        print(f"\n共 {len(quants)} 个量化组。")
+        print(f"下载：ggufmm get --repo {model.repo_id} --quant <标签> --yes")
+        return 0
+
+    # ---- 文件层：--files（明细）----
+    if args.files:
+        rows = query_files(cat, flt)
+        if not rows:
+            print("没有匹配的文件。")
+            return 0
+        if flt.quant:
+            print(f"{'仓库':<50}{'量化':<12}{'类型':<7}{'体积':>10}")
+            print("-" * 80)
+            for _, model, f in rows:
+                print(f"{model.repo_id:<50}{f.quant_label:<12}{f.kind:<7}"
+                      f"{human_size(f.size):>10}")
+        else:
+            for fam, model, f in rows:
+                print(f"[{fam.name}] {model.repo_id}  {f.quant_label}")
+                print(f"    {f.path}")
+                print(f"    {human_size(f.size)}  kind={f.kind}  "
+                      f"sha256={(f.sha256[:16] or '-')}")
+        print(f"\n共 {len(rows)} 个文件。")
+        print("下载：ggufmm get --repo <repo> --file <path>")
+        return 0
+
+    # ---- 模型层：--models 或 指定了 --family / --quant / --grep ----
+    if args.models or any((flt.family, flt.quant, flt.kind, flt.keyword)):
+        models = list_models(cat, flt)
+        if not models:
+            print("没有匹配的模型。")
+            return 0
+        print(f"{'仓库':<52}{'下载':>10}{'文件':>6}{'量化':>6}{'体积':>10}")
+        print("-" * 86)
+        for fam, m in models:
+            print(f"{m.repo_id:<52}{m.downloads:>10}{len(m.files):>6}"
+                  f"{len(m.quant_labels()):>6}{human_size(m.total_size()):>10}")
+        print(f"\n共 {len(models)} 个模型。")
+        print("用法：--files 看文件明细；get --repo <repo> --quant <标签> 下载")
+        return 0
+
+    # ---- 家族层（默认）----
+    fams = list_families(cat, flt)
+    if not fams:
+        print("没有匹配的家族。")
+        return 0
+    width = max(len(f.name) for f in fams) + 2
+    print(f"{'家族'.ljust(width)}{'模型':>6}{'文件':>8}{'GGUF':>8}{'体积':>12}")
+    print("-" * (width + 36))
+    for f in fams:
+        print(f"{f.name.ljust(width)}{len(f.models):>6}{f.file_count:>8}"
+              f"{f.gguf_count:>8}{human_size(f.total_size):>12}")
+    print(f"\n共 {len(fams)} 个家族。")
+    print("用法：--models 展开模型；--files 展开文件；--family Qwen 过滤")
+    return 0
+
+
+# ---------------------------------------------------------------- get
+def _resolve_targets(args, cfg: Config) -> list[tuple[str, CatalogFile]]:
+    # 精确指定
+    if args.repo and args.file:
+        fr = _load(args, cfg)
+        cat = fr.catalog
+        hit = cat.find_model(args.repo)
+        if not hit:
+            raise SystemExit(f"catalog 里没有仓库 {args.repo}")
+        _, model = hit
+        for f in model.files:
+            if f.path == args.file or f.file_name == args.file:
+                return [(model.repo_id, f)]
+        raise SystemExit(f"仓库 {args.repo} 里没有文件 {args.file}")
+
+    if not args.repo:
+        raise SystemExit("get 需要 --repo（可配合 --file 或 --quant）")
+
+    fr = _load(args, cfg)
+    cat = fr.catalog
+    hit = cat.find_model(args.repo)
+    if not hit:
+        raise SystemExit(f"catalog 里没有仓库 {args.repo}")
+    _, model = hit
+
+    if args.quant:
+        files = model.files_of_quant(args.quant.upper())
+        if not files:
+            labels = ", ".join(model.quant_labels()[:12])
+            raise SystemExit(f"{args.repo} 没有量化 {args.quant}；可选：{labels}")
+        if args.kind:
+            files = tuple(f for f in files if f.kind == args.kind)
+        if args.gguf_only:
+            files = tuple(f for f in files if f.kind == KIND_GGUF)
+        if not files:
+            raise SystemExit("过滤后没有文件")
+        return [(model.repo_id, f) for f in files]
+
+    # 未指定量化 → 列出来让用户选，不擅自下载整个仓库
+    labels = model.quant_labels()
+    print(f"{model.repo_id} 有 {len(labels)} 个量化：", file=sys.stderr)
+    for q in labels:
+        n = len(model.files_of_quant(q))
+        print(f"  {q:<12} {n} 文件", file=sys.stderr)
+    raise SystemExit("请加 --quant <标签> 或 --file <路径> 精确指定")
+
+
+def cmd_get(args, cfg: Config) -> int:
+    targets = _resolve_targets(args, cfg)
+    total = sum(f.size for _, f in targets)
+
+    print(f"准备下载 {len(targets)} 个文件，共 {human_size(total)}")
+    for repo, f in targets:
+        print(f"  {repo}")
+        print(f"    {f.path}  [{f.quant_label}] {human_size(f.size)}")
+
+    if not args.yes:
+        try:
+            ans = input("\n确认下载？[y/N] ").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 1
+        if ans not in ("y", "yes"):
+            print("已取消。")
+            return 1
+
+    # 磁盘预检（合计）
+    from .net import disk_free_bytes
+    free = disk_free_bytes(cfg.model_dir)
+    if total and free < total * 1.10:
+        print(f"错误：磁盘空间不足。需要 {human_size(int(total*1.1))}，可用 {human_size(free)}",
+              file=sys.stderr)
+        return 2
+
+    dl = Downloader(cfg)
+    print()
+    report = dl.fetch_many(targets, progress=None)
+
+    for task in report.tasks:
+        print(report_line(task))
+
+    print(f"\n{report.summary()}")
+    return 0 if report.all_ok else 3
+
+
+# ---------------------------------------------------------------- verify
+def cmd_verify(args, cfg: Config) -> int:
+    path = Path(args.path).expanduser()
+    if not path.exists():
+        print(f"文件不存在：{path}", file=sys.stderr)
+        return 2
+
+    # 尽量从 catalog 找到期望值
+    expected_size = None
+    expected_sha = ""
+    require_gguf = True
+    try:
+        fr = CatalogStore(cfg).load(offline=True)
+        cat = fr.catalog
+        for fam, model in cat.iter_models():
+            for f in model.files:
+                try:
+                    cand = target_path(cfg.model_dir, model.repo_id, f.path)
+                except UnsafePathError:
+                    continue
+                if cand == path.resolve():
+                    expected_size = f.size
+                    expected_sha = f.sha256
+                    require_gguf = (f.kind == KIND_GGUF)
+                    print(f"清单匹配：{model.repo_id} :: {f.path}")
+                    break
+    except CatalogError:
+        pass
+
+    mode = "strict" if getattr(args, "strict", False) else cfg.verify_mode
+    res = verify_file(path, expected_size=expected_size,
+                      expected_sha256=expected_sha,
+                      mode=mode, require_gguf=require_gguf,
+                      progress=_sha_progress if mode == "strict" else None)
+    print(f"\n{path}")
+    print(f"  校验模式：{mode}")
+    print(f"  结果：{res.describe()}")
+    return 0 if res.ok else 3
+
+
+def _sha_progress(done: int, total: int) -> None:
+    if not total:
+        return
+    pct = done * 100 // total
+    sys.stderr.write(f"\r  sha256 {pct:3d}%  {human_size(done)}/{human_size(total)}")
+    if done >= total:
+        sys.stderr.write("\n")
+    sys.stderr.flush()
+
+
+# ---------------------------------------------------------------- refresh
+def cmd_refresh(args, cfg: Config) -> int:
+    fr = _load(args, cfg, force=True)
+    print(f"已刷新：{fr.origin_label}")
+    print(f"  {summarize(fr.catalog)}")
+    if fr.catalog.generated_at:
+        print(f"  生成于 {fr.catalog.generated_at}")
+    print(f"  缓存 {cfg.catalog_path}（{human_size(cfg.catalog_path.stat().st_size)}）")
+    return 0
+
+
+# ---------------------------------------------------------------- doctor
+def cmd_doctor(args, cfg: Config) -> int:
+    print(f"ggufmm {__version__}")
+    print(f"Python {sys.version.split()[0]} @ {sys.executable}")
+
+    ok = True
+
+    def check(label: str, cond: bool, detail: str = "") -> None:
+        nonlocal ok
+        print(f"  {'✓' if cond else '✗'} {label}" + (f"  {detail}" if detail else ""))
+        if not cond:
+            ok = False
+
+    check("tomllib 可用", _has_tomllib())
+    check("model_dir 可写", _writable(cfg.model_dir), str(cfg.model_dir))
+    check("cache_dir 可写", _writable(cfg.cache_dir), str(cfg.cache_dir))
+
+    from .config import SEED_CATALOG_PATH
+    check("内置种子存在", SEED_CATALOG_PATH.exists(),
+          f"{human_size(SEED_CATALOG_PATH.stat().st_size) if SEED_CATALOG_PATH.exists() else ''}")
+
+    cache = cfg.catalog_path
+    if cache.exists():
+        age = CatalogStore(cfg).cache_age_days()
+        check("本地缓存可解析", _cache_ok(cache), f"{age:.1f} 天前")
+    else:
+        print("  · 本地缓存  尚未拉取")
+
+    base = cfg.model_dir if cfg.model_dir.exists() else cfg.cache_dir
+    free = shutil.disk_usage(base).free
+    print(f"  · 可用空间  {human_size(free)}")
+
+    try:
+        import curses  # noqa: F401
+        print("  ✓ curses TUI 可用")
+    except ImportError:
+        print("  ✗ curses 不可用（TUI 无法启动，CLI 仍可用）")
+
+    print()
+    print("结论：" + ("全部通过" if ok else "有项目未通过，见上"))
+    return 0 if ok else 3
+
+
+def _has_tomllib() -> bool:
+    try:
+        import tomllib  # noqa: F401
+        return True
+    except ModuleNotFoundError:
+        return False
+
+
+def _writable(p: Path) -> bool:
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+        probe = p / ".ggufmm_write_probe"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return True
+    except OSError:
+        return False
+
+
+def _cache_ok(p: Path) -> bool:
+    try:
+        from .catalog_store import _read_json
+        from .models import Catalog
+        Catalog.from_json(_read_json(p))
+        return True
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------- config
+def cmd_config(args, cfg: Config) -> int:
+    if args.example:
+        print(CONFIG_EXAMPLE)
+        return 0
+    print(f"model_dir        {cfg.model_dir}")
+    print(f"cache_dir        {cfg.cache_dir}")
+    print(f"catalog_url      {cfg.catalog_url}")
+    print(f"cache_ttl_days   {cfg.cache_ttl_days:g}")
+    print(f"max_concurrent   {cfg.max_concurrent}")
+    print(f"verify_mode      {cfg.verify_mode}")
+    print(f"http_timeout     {cfg.http_timeout:g}s")
+    print(f"user_agent       {cfg.user_agent}")
+    return 0
+
+
+# ---------------------------------------------------------------- tui
+def cmd_tui(args, cfg: Config) -> int:
+    try:
+        from .tui import run_tui
+    except ImportError as exc:
+        print(f"TUI 不可用：{exc}", file=sys.stderr)
+        return 2
+    return run_tui(cfg, force_refresh=getattr(args, "refresh", False),
+                   offline=getattr(args, "offline", False))
+
+
+# ---------------------------------------------------------------- build parser
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="ggufmm",
+        description="GGUF 模型管理器：只消费静态 catalog.json",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="无子命令时默认进入 TUI。",
+    )
+    p.add_argument("-V", "--version", action="version", version=f"ggufmm {__version__}")
+    p.add_argument("--config", metavar="PATH", help="指定配置文件")
+    p.add_argument("--model-dir", metavar="PATH", help="模型落盘目录")
+    p.add_argument("--cache-dir", metavar="PATH", help="缓存目录")
+    p.add_argument("--catalog-url", metavar="URL", help="覆盖 catalog 地址")
+    p.add_argument("--offline", action="store_true", help="完全不联网")
+    p.add_argument("-v", "--verbose", action="store_true", help="日志输出到终端")
+
+    sub = p.add_subparsers(dest="cmd")
+
+    # list
+    ls = sub.add_parser("list", help="列出家族/模型/文件")
+    ls.add_argument("--family", "-f", default="", help="家族名（子串匹配）")
+    ls.add_argument("--repo", "-r", default="", help="单仓库精确名，查看其量化分组")
+    ls.add_argument("--quant", "-q", default="", help="量化标签（等值，如 Q4_K_M）")
+    ls.add_argument("--kind", default="", choices=["", "gguf", "raw"], help="文件类型")
+    ls.add_argument("--grep", "-g", default="", help="仓库名或文件名关键词")
+    ls.add_argument("--gguf-only", action="store_true", help="只要 GGUF")
+    ls.add_argument("--models", action="store_true", help="展开到模型层")
+    ls.add_argument("--files", action="store_true", help="展开到文件层")
+    ls.set_defaults(func=cmd_list)
+
+    # get
+    g = sub.add_parser("get", help="下载模型文件")
+    g.add_argument("--repo", "-r", required=True, help="精确仓库 owner/name")
+    g.add_argument("--file", "-F", default="", help="精确文件路径或文件名")
+    g.add_argument("--quant", "-q", default="", help="量化标签（下载该量化全部文件）")
+    g.add_argument("--kind", default="", choices=["", "gguf", "raw"])
+    g.add_argument("--gguf-only", action="store_true")
+    g.add_argument("--yes", "-y", action="store_true", help="跳过确认")
+    g.set_defaults(func=cmd_get)
+
+    # verify
+    v = sub.add_parser("verify", help="校验本地文件")
+    v.add_argument("path", help="文件路径")
+    v.add_argument("--strict", action="store_true", help="额外校验 sha256")
+    v.set_defaults(func=cmd_verify)
+
+    # refresh
+    r = sub.add_parser("refresh", help="强制刷新 catalog")
+    r.set_defaults(func=cmd_refresh)
+
+    # doctor
+    d = sub.add_parser("doctor", help="环境自检")
+    d.set_defaults(func=cmd_doctor)
+
+    # config
+    c = sub.add_parser("config", help="查看当前生效配置")
+    c.add_argument("--example", action="store_true", help="打印配置示例")
+    c.set_defaults(func=cmd_config)
+
+    # tui
+    t = sub.add_parser("tui", help="进入 TUI")
+    t.add_argument("--refresh", action="store_true", help="进入前强制刷新 catalog")
+    t.set_defaults(func=cmd_tui)
+
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    overrides = {}
+    if getattr(args, "model_dir", None):
+        overrides["model_dir"] = args.model_dir
+    if getattr(args, "cache_dir", None):
+        overrides["cache_dir"] = args.cache_dir
+    if getattr(args, "catalog_url", None):
+        overrides["catalog_url"] = args.catalog_url
+
+    try:
+        cfg = load_config(getattr(args, "config", None), overrides)
+    except (ValueError, RuntimeError, OSError) as exc:
+        print(f"配置错误：{exc}", file=sys.stderr)
+        return 2
+
+    setup_logging(cfg.log_path, "DEBUG" if getattr(args, "verbose", False) else "INFO",
+                  console=getattr(args, "verbose", False))
+
+    # 无子命令 → TUI（受 tui_default 控制）
+    if not getattr(args, "cmd", None):
+        if cfg.tui_default:
+            return cmd_tui(args, cfg)
+        parser.print_help()
+        return 0
+
+    try:
+        return args.func(args, cfg)
+    except KeyboardInterrupt:
+        print("\n已中断。", file=sys.stderr)
+        return 130
+    except BrokenPipeError:
+        return 0

@@ -1,0 +1,247 @@
+"""catalog.json 的只读数据模型。
+
+**不做任何二次解析**：
+  * family 名直接取 family["name"]
+  * 量化标签直接取 file["quant_label"]
+  * 文件类型直接取 file["kind"]
+
+catalog 结构（schema=1）：
+{
+  "schema": 1, "generated_at": "...", "source": "hf-mirror", "endpoint": "...",
+  "stats": {"families":15,"models":498,"files":9937,"gguf_files":8188,...},
+  "families": [
+     {"name":"Qwen","downloads":224504125,
+      "models":[
+        {"repo_id":"owner/name","downloads":26277564,"likes":3618,
+         "last_modified":"2026-12-09T11:43:14.000Z","sha":"<commit sha>",
+         "files":[
+           {"path":"UD-IQ2_XXS/x-00001-of-00002.gguf",
+            "file_name":"x-00001-of-00002.gguf",
+            "size":11876524128,"kind":"gguf",
+            "quant_label":"IQ2_XXS","quant_raw":"IQ2_XXS",
+            "sha256":"a3279790..."}
+         ]}
+      ]}
+  ]
+}
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any, Iterator
+
+SCHEMA_VERSION = 1
+
+KIND_GGUF = "gguf"
+KIND_RAW = "raw"
+
+#: 量化分组展示顺序：先 GGUF 主流量化，再非 GGUF，最后未知
+_QUANT_ORDER = [
+    "IQ1_S", "IQ1_M",
+    "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M",
+    "IQ3_XXS", "IQ3_XS", "IQ3_S", "IQ3_M",
+    "IQ4_XS", "IQ4_NL",
+    "Q2_K", "Q2_K_S",
+    "Q3_K_S", "Q3_K_M", "Q3_K_L",
+    "Q4_0", "Q4_1", "Q4_K_S", "Q4_K_M",
+    "Q5_0", "Q5_1", "Q5_K_S", "Q5_K_M",
+    "Q6_K", "Q8_0",
+    "F16", "BF16", "F32",
+]
+_QUANT_RANK = {q: i for i, q in enumerate(_QUANT_ORDER)}
+UNKNOWN_QUANT = "UNKNOWN"
+
+
+def quant_sort_key(label: str) -> tuple[int, str]:
+    """已知量化按固定顺序，未知排在最后并按字母。"""
+    return (_QUANT_RANK.get(label, len(_QUANT_ORDER)), label)
+
+
+@dataclass(slots=True, frozen=True)
+class CatalogFile:
+    """catalog 里的一个文件条目。字段名与 JSON 一一对应。"""
+
+    path: str
+    file_name: str
+    size: int
+    kind: str
+    quant_label: str
+    quant_raw: str
+    sha256: str
+
+    @property
+    def is_gguf(self) -> bool:
+        return self.kind == KIND_GGUF
+
+    @classmethod
+    def from_json(cls, raw: dict[str, Any]) -> "CatalogFile":
+        return cls(
+            path=str(raw.get("path") or ""),
+            file_name=str(raw.get("file_name") or ""),
+            size=int(raw.get("size") or 0),
+            kind=str(raw.get("kind") or KIND_GGUF),
+            quant_label=str(raw.get("quant_label") or UNKNOWN_QUANT),
+            quant_raw=str(raw.get("quant_raw") or ""),
+            sha256=str(raw.get("sha256") or ""),
+        )
+
+
+@dataclass(slots=True, frozen=True)
+class CatalogModel:
+    repo_id: str
+    downloads: int
+    likes: int
+    last_modified: str
+    sha: str
+    files: tuple[CatalogFile, ...]
+
+    @property
+    def repo_name(self) -> str:
+        return self.repo_id.split("/")[-1]
+
+    @property
+    def owner(self) -> str:
+        return self.repo_id.split("/")[0] if "/" in self.repo_id else ""
+
+    def gguf_files(self) -> tuple[CatalogFile, ...]:
+        return tuple(f for f in self.files if f.is_gguf)
+
+    def total_size(self) -> int:
+        return sum(f.size for f in self.files)
+
+    def quant_labels(self) -> list[str]:
+        """按固定顺序返回该模型出现的量化标签（去重）。"""
+        seen = {f.quant_label for f in self.files}
+        return sorted(seen, key=quant_sort_key)
+
+    def files_of_quant(self, label: str) -> tuple[CatalogFile, ...]:
+        return tuple(f for f in self.files if f.quant_label == label)
+
+    @classmethod
+    def from_json(cls, raw: dict[str, Any]) -> "CatalogModel":
+        files = tuple(CatalogFile.from_json(x) for x in (raw.get("files") or []))
+        return cls(
+            repo_id=str(raw.get("repo_id") or ""),
+            downloads=int(raw.get("downloads") or 0),
+            likes=int(raw.get("likes") or 0),
+            last_modified=str(raw.get("last_modified") or ""),
+            sha=str(raw.get("sha") or ""),
+            files=files,
+        )
+
+
+@dataclass(slots=True, frozen=True)
+class CatalogFamily:
+    name: str
+    downloads: int
+    models: tuple[CatalogModel, ...]
+
+    @property
+    def file_count(self) -> int:
+        return sum(len(m.files) for m in self.models)
+
+    @property
+    def gguf_count(self) -> int:
+        return sum(len(m.gguf_files()) for m in self.models)
+
+    @property
+    def total_size(self) -> int:
+        return sum(m.total_size() for m in self.models)
+
+    @classmethod
+    def from_json(cls, raw: dict[str, Any]) -> "CatalogFamily":
+        models = tuple(CatalogModel.from_json(x) for x in (raw.get("models") or []))
+        return cls(
+            name=str(raw.get("name") or "未命名"),
+            downloads=int(raw.get("downloads") or 0),
+            models=models,
+        )
+
+
+@dataclass(slots=True)
+class Catalog:
+    """解析后的完整清单。
+
+    origin 记录这份数据从哪来的：remote / cache / seed
+    """
+
+    families: tuple[CatalogFamily, ...] = ()
+    generated_at: str = ""
+    source: str = ""
+    stats: dict[str, Any] = field(default_factory=dict)
+    origin: str = "cache"
+
+    # ---------- 查询 ----------
+    def iter_models(self) -> Iterator[tuple[CatalogFamily, CatalogModel]]:
+        for fam in self.families:
+            for model in fam.models:
+                yield fam, model
+
+    def family_names(self) -> list[str]:
+        return [f.name for f in self.families]
+
+    def family(self, name: str) -> CatalogFamily | None:
+        for f in self.families:
+            if f.name == name:
+                return f
+        return None
+
+    def find_model(self, repo_id: str) -> tuple[CatalogFamily, CatalogModel] | None:
+        for fam, model in self.iter_models():
+            if model.repo_id == repo_id:
+                return fam, model
+        return None
+
+    def find_file(self, repo_id: str, file_path: str) -> CatalogFile | None:
+        hit = self.find_model(repo_id)
+        if not hit:
+            return None
+        _, model = hit
+        for f in model.files:
+            if f.path == file_path or f.file_name == file_path:
+                return f
+        return None
+
+    # ---------- 统计 ----------
+    @property
+    def model_count(self) -> int:
+        return sum(len(f.models) for f in self.families)
+
+    @property
+    def file_count(self) -> int:
+        return sum(f.file_count for f in self.families)
+
+    @property
+    def gguf_count(self) -> int:
+        return sum(f.gguf_count for f in self.families)
+
+    def all_quant_labels(self) -> list[str]:
+        seen: set[str] = set()
+        for _, model in self.iter_models():
+            for f in model.files:
+                seen.add(f.quant_label)
+        return sorted(seen, key=quant_sort_key)
+
+    @classmethod
+    def from_json(cls, raw: dict[str, Any], *, origin: str = "cache") -> "Catalog":
+        if not isinstance(raw, dict):
+            raise ValueError("catalog 顶层不是 JSON 对象")
+
+        schema = raw.get("schema")
+        if schema is not None and int(schema) != SCHEMA_VERSION:
+            raise ValueError(
+                f"catalog schema 版本不支持：{schema}（本程序支持 {SCHEMA_VERSION}）"
+            )
+
+        raw_families = raw.get("families")
+        if not isinstance(raw_families, list):
+            raise ValueError("catalog 缺少 families 数组")
+
+        return cls(
+            families=tuple(CatalogFamily.from_json(x) for x in raw_families),
+            generated_at=str(raw.get("generated_at") or ""),
+            source=str(raw.get("source") or ""),
+            stats=dict(raw.get("stats") or {}),
+            origin=origin,
+        )

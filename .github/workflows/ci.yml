@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        python-version: ["3.11", "3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: 语法检查
+        run: python -m compileall -q ggufmm
+
+      - name: 校验内置种子
+        run: |
+          python - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("ggufmm/data/seed_catalog.json")
+          d = json.loads(p.read_text(encoding="utf-8"))
+          fams = d.get("families") or []
+          models = sum(len(f.get("models") or []) for f in fams)
+          files = sum(len(m.get("files") or []) for f in fams for m in f.get("models") or [])
+          print(f"seed: {len(fams)} families / {models} models / {files} files / {p.stat().st_size} bytes")
+          assert len(fams) >= 10, "种子家族过少"
+          assert models >= 20, "种子模型过少"
+          assert files >= 50, "种子文件过少"
+          assert p.stat().st_size < 300_000, "种子过大"
+          PY
+
+      - name: 纯逻辑测试
+        run: python tests/test_pure.py
+
+      - name: 端到端下载测试（本地 HTTP）
+        run: python tests/test_e2e_local.py
+
+      - name: TUI 测试（真 pty）
+        run: python tests/test_tui.py
+
+      - name: 离线 smoke test
+        run: |
+          export GGUFMM_CACHE_DIR="$RUNNER_TEMP/cache"
+          export GGUFMM_MODEL_DIR="$RUNNER_TEMP/model"
+          python -m ggufmm --offline --version
+          python -m ggufmm --offline doctor
+          python -m ggufmm --offline list
+
+      - name: 红线检查
+        run: |
+          set -e
+          echo "检查：不应残留 HF 爬取端点"
+          if grep -rqE 'api/models\?|/tree/|cursor=|lastModified' ggufmm/*.py; then
+            echo "::error::源码仍含 HF 爬取痕迹"
+            exit 1
+          fi
+
+          echo "检查：download.py 不应删除 .part"
+          if grep -qE 'unlink.*part|rmtree' ggufmm/download.py; then
+            echo "::error::download.py 可能删除 .part"
+            exit 1
+          fi
+
+          echo "检查：下载后必须校验"
+          grep -q "verify_file" ggufmm/download.py
+
+          echo "检查：catalog_store 不应清空缓存"
+          if grep -q "catalog_path.unlink" ggufmm/catalog_store.py; then
+            echo "::error::catalog_store 可能清空缓存"
+            exit 1
+          fi
+
+          echo "检查：不应存在自解析模块"
+          for f in families.py quant.py sources.py; do
+            if [ -f "ggufmm/$f" ]; then
+              echo "::error::仍存在 ggufmm/$f"
+              exit 1
+            fi
+          done
+
+          echo "全部通过"

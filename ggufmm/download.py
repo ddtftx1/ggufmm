@@ -1,0 +1,298 @@
+"""下载执行层：磁盘预检 → .part 续传 → 校验 → 原子落盘。
+
+不变量：
+  1. 目标已存在且校验通过 → skipped，不重复下载
+  2. 下载永远先写 MODEL_DIR/.incomplete/<repo>/<path>
+  3. 校验通过才 os.replace() 到 MODEL_DIR/<repo>/<path>
+  4. 校验失败或网络中断 → .part 原样保留，下次续传
+  5. 绝不静默跳过校验
+"""
+
+from __future__ import annotations
+
+import os
+import shutil
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Callable
+
+from .config import Config
+from .logs import get_logger
+from .models import KIND_GGUF, CatalogFile
+from .net import HttpClient, HttpError, disk_free_bytes, human_size
+from .paths import (UnsafePathError, llama_server_hint, part_path,
+                    target_path)
+from .verify import verify_file
+
+log = get_logger("download")
+
+DISK_HEADROOM = 1.10
+
+STATUS_PENDING = "pending"
+STATUS_DOWNLOADING = "downloading"
+STATUS_SKIPPED = "skipped"
+STATUS_VERIFIED = "moved"
+STATUS_FAILED = "failed"
+
+
+def download_url(repo_id: str, file_path: str,
+                 base: str = "https://hf-mirror.com") -> str:
+    """构造 resolve 直链。catalog 不存 URL，这里按固定规则拼。"""
+    return f"{base.rstrip('/')}/{repo_id}/resolve/main/{file_path}"
+
+
+@dataclass(slots=True)
+class DownloadTask:
+    repo_id: str
+    file: CatalogFile
+    status: str = STATUS_PENDING
+    detail: str = ""
+    final_path: Path | None = None
+    part_path: Path | None = None
+    bytes_done: int = 0
+    bytes_total: int = 0
+    elapsed: float = 0.0
+    speed_bps: float = 0.0
+
+    @property
+    def label(self) -> str:
+        return f"{self.repo_id}/{self.file.path}"
+
+    @property
+    def display_name(self) -> str:
+        return self.file.file_name or self.file.path
+
+    def progress_ratio(self) -> float:
+        if not self.bytes_total:
+            return 0.0
+        return min(1.0, self.bytes_done / self.bytes_total)
+
+
+@dataclass(slots=True)
+class DownloadReport:
+    tasks: list[DownloadTask] = field(default_factory=list)
+
+    def summary(self) -> str:
+        ok = sum(1 for t in self.tasks if t.status == STATUS_VERIFIED)
+        skip = sum(1 for t in self.tasks if t.status == STATUS_SKIPPED)
+        fail = sum(1 for t in self.tasks if t.status == STATUS_FAILED)
+        return f"完成 {ok}，已存在 {skip}，失败 {fail}（共 {len(self.tasks)}）"
+
+    @property
+    def all_ok(self) -> bool:
+        return all(t.status in (STATUS_VERIFIED, STATUS_SKIPPED) for t in self.tasks)
+
+
+class Downloader:
+    def __init__(self, cfg: Config, http: HttpClient | None = None,
+                 verify_mode: str | None = None,
+                 base_url: str = "https://hf-mirror.com") -> None:
+        self.cfg = cfg
+        self.http = http or HttpClient(cfg.user_agent, cfg.http_timeout, cfg.max_retries)
+        self.verify_mode = verify_mode or cfg.verify_mode
+        self.base_url = base_url
+
+    # ------------------------------------------------------------- 单文件判断
+    def local_path(self, repo_id: str, file_path: str) -> Path | None:
+        try:
+            return target_path(self.cfg.model_dir, repo_id, file_path)
+        except UnsafePathError as exc:
+            log.warning("路径不安全，拒绝处理：%s/%s（%s）", repo_id, file_path, exc)
+            return None
+
+    def already_satisfied(self, repo_id: str, f: CatalogFile) -> tuple[bool, Path | None, str]:
+        """返回 (是否已满足, 路径, 原因)。"""
+        dest = self.local_path(repo_id, f.path)
+        if dest is None:
+            return False, None, "路径不安全"
+        if not dest.exists():
+            return False, dest, "尚未下载"
+
+        res = verify_file(dest, expected_size=f.size,
+                          expected_sha256=f.sha256,
+                          mode=self.verify_mode,
+                          require_gguf=(f.kind == KIND_GGUF))
+        if res.ok:
+            return True, dest, res.describe()
+        return False, dest, f"已存在但{res.reason}"
+
+    def preflight(self, f: CatalogFile) -> tuple[bool, str]:
+        need = int(f.size * DISK_HEADROOM) if f.size else 0
+        free = disk_free_bytes(self.cfg.model_dir)
+        if need and free < need:
+            return False, (f"磁盘空间不足：需要 {human_size(need)}"
+                           f"（含 10% 余量），可用 {human_size(free)}")
+        return True, ""
+
+    # ------------------------------------------------------------- 主流程
+    def fetch(self, repo_id: str, f: CatalogFile, *,
+              progress: Callable[[DownloadTask], None] | None = None,
+              cancel: Callable[[], bool] | None = None) -> DownloadTask:
+        task = DownloadTask(repo_id=repo_id, file=f, bytes_total=f.size)
+
+        def emit() -> None:
+            if progress:
+                try:
+                    progress(task)
+                except Exception:
+                    log.debug("进度回调异常", exc_info=True)
+
+        # 1. 已满足
+        ok, dest, why = self.already_satisfied(repo_id, f)
+        if ok:
+            task.status = STATUS_SKIPPED
+            task.final_path = dest
+            task.detail = why
+            task.bytes_done = task.bytes_total
+            emit()
+            return task
+
+        # 2. 磁盘预检
+        can, why_not = self.preflight(f)
+        if not can:
+            task.status = STATUS_FAILED
+            task.detail = why_not
+            emit()
+            return task
+
+        if dest is None:
+            task.status = STATUS_FAILED
+            task.detail = why
+            emit()
+            return task
+
+        # 3. 临时路径
+        try:
+            tmp = part_path(self.cfg.incoming_dir, repo_id, f.path)
+        except UnsafePathError as exc:
+            task.status = STATUS_FAILED
+            task.detail = f"临时路径不安全：{exc}"
+            emit()
+            return task
+
+        task.final_path = dest
+        task.part_path = tmp
+        task.status = STATUS_DOWNLOADING
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp.parent.mkdir(parents=True, exist_ok=True)
+
+        url = download_url(repo_id, f.path, self.base_url)
+        started = time.monotonic()
+        last_tick = [started, 0]
+
+        def on_bytes(done: int, total: int) -> None:
+            task.bytes_done = done
+            if total:
+                task.bytes_total = total
+            now = time.monotonic()
+            dt = now - last_tick[0]
+            if dt >= 0.3:
+                task.speed_bps = (done - last_tick[1]) / dt
+                last_tick[0] = now
+                last_tick[1] = done
+                emit()
+
+        # 4. 下载
+        try:
+            log.info("下载 %s → %s（%s）", url, tmp.name, human_size(f.size))
+            self.http.download_file(url, tmp,
+                                    expected_size=f.size or None,
+                                    progress=on_bytes,
+                                    cancel=cancel)
+        except HttpError as exc:
+            task.status = STATUS_FAILED
+            kept = tmp.exists()
+            task.detail = f"下载失败：{exc}" + ("；已保留 .part 可续传" if kept else "")
+            task.elapsed = time.monotonic() - started
+            log.warning(task.detail)
+            emit()
+            return task
+
+        task.elapsed = time.monotonic() - started
+        task.bytes_done = tmp.stat().st_size if tmp.exists() else 0
+        emit()
+
+        # 5. 校验（绝不跳过）
+        res = verify_file(tmp, expected_size=f.size,
+                          expected_sha256=f.sha256,
+                          mode=self.verify_mode,
+                          require_gguf=(f.kind == KIND_GGUF))
+        if not res.ok:
+            task.status = STATUS_FAILED
+            task.detail = f"校验失败：{res.reason}；已保留 .part：{tmp}"
+            log.warning("校验失败 %s：%s", tmp, res.reason)
+            emit()
+            return task
+
+        # 6. 原子落盘
+        try:
+            os.replace(tmp, dest)
+        except OSError as exc:
+            log.info("os.replace 失败（%s），改用复制", exc)
+            staging = dest.with_name(dest.name + ".movetmp")
+            shutil.copyfile(tmp, staging)
+            os.replace(staging, dest)
+            tmp.unlink(missing_ok=True)
+
+        _prune_empty_dirs(tmp.parent, self.cfg.incoming_dir)
+
+        task.status = STATUS_VERIFIED
+        task.detail = res.describe()
+        task.bytes_done = task.bytes_total
+        emit()
+        log.info("落盘完成：%s", dest)
+        return task
+
+    # ------------------------------------------------------------- 批量
+    def fetch_many(self, items: list[tuple[str, CatalogFile]], *,
+                   progress: Callable[[DownloadTask], None] | None = None,
+                   cancel: Callable[[], bool] | None = None) -> DownloadReport:
+        report = DownloadReport()
+        for repo_id, f in items:
+            if cancel and cancel():
+                log.info("批量下载被取消")
+                break
+            report.tasks.append(self.fetch(repo_id, f, progress=progress, cancel=cancel))
+        return report
+
+
+def _prune_empty_dirs(start: Path, stop: Path) -> None:
+    """删除搬空后的临时目录，但不清掉 stop 本身。"""
+    stop = stop.resolve()
+    cur = start.resolve()
+    while cur != stop and cur.is_dir():
+        try:
+            next(cur.iterdir())
+            return
+        except StopIteration:
+            try:
+                cur.rmdir()
+            except OSError:
+                return
+            cur = cur.parent
+
+
+def report_line(task: DownloadTask) -> str:
+    icon = {
+        STATUS_VERIFIED: "✓",
+        STATUS_SKIPPED: "=",
+        STATUS_FAILED: "✗",
+        STATUS_DOWNLOADING: "…",
+        STATUS_PENDING: "·",
+    }.get(task.status, "?")
+
+    line = f" {icon} {task.repo_id} :: {task.file.path} [{human_size(task.file.size)}]"
+
+    if task.status == STATUS_VERIFIED and task.final_path:
+        line += f"\n    路径: {task.final_path}"
+        if task.file.kind == KIND_GGUF:
+            line += f"\n    启动: {llama_server_hint(task.final_path)}"
+        else:
+            line += ("\n    注意: 原始权重（非 GGUF），需 convert_hf_to_gguf.py 转换后使用")
+    elif task.status == STATUS_SKIPPED and task.final_path:
+        line += f"\n    已存在: {task.final_path}"
+    elif task.detail:
+        line += f"\n    {task.detail}"
+
+    return line

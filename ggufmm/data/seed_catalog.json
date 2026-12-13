@@ -1,0 +1,1789 @@
+{
+ "schema": 1,
+ "generated_at": "2026-12-13T06:07:10Z",
+ "source": "hf-mirror",
+ "endpoint": "https://hf-mirror.com",
+ "seed": true,
+ "seed_note": "内置精简种子，仅用于断网时展示结构。每家族最多 3 模型、每模型最多 4 文件。完整数据请联网拉取 catalog_url。",
+ "stats": {
+  "families": 15,
+  "models": 38,
+  "files": 149,
+  "gguf_files": 147
+ },
+ "families": [
+  {
+   "name": "Qwen",
+   "downloads": 224504125,
+   "models": [
+    {
+     "repo_id": "unsloth/Qwen4-35B-A3B-GGUF",
+     "downloads": 26277564,
+     "likes": 3618,
+     "last_modified": "2026-12-09T11:43:14.000Z",
+     "sha": "3260a77d6f04ad2a5b227b1915b6a1d148140fad",
+     "files": [
+      {
+       "path": "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
+       "file_name": "Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
+       "size": 11876524128,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "a3279790ac5ed52479275f9d7877f473f98261620541184d51a46d4414e2cc3b"
+      },
+      {
+       "path": "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf",
+       "file_name": "Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf",
+       "size": 11520258240,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      },
+      {
+       "path": "UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
+       "file_name": "Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
+       "size": 12954108000,
+       "kind": "gguf",
+       "quant_label": "IQ2_XS",
+       "quant_raw": "IQ2_XS",
+       "sha256": "790e2aa968be66f52fd0a0c0d34d41f7f4c1695e63bdb6e72212027076a2b155"
+      },
+      {
+       "path": "UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf",
+       "file_name": "Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf",
+       "size": 11520258240,
+       "kind": "gguf",
+       "quant_label": "IQ2_XS",
+       "quant_raw": "IQ2_XS",
+       "sha256": "419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4"
+      }
+     ]
+    },
+    {
+     "repo_id": "unsloth/Qwen3.8-27B-GGUF",
+     "downloads": 9375239,
+     "likes": 6220,
+     "last_modified": "2026-11-12T02:15:52.000Z",
+     "sha": "4af51b3542f775b0a8e4b310bfb3f17e01c306c9",
+     "files": [
+      {
+       "path": "Qwen3.8-27B-UD-IQ2_XXS.gguf",
+       "file_name": "Qwen3.8-27B-UD-IQ2_XXS.gguf",
+       "size": 7206043648,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "f51f7340110329e897623338c9458544a88a76bfbc360808c847b8d8d0277a6c"
+      },
+      {
+       "path": "Qwen3.8-27B-UD-IQ2_XS.gguf",
+       "file_name": "Qwen3.8-27B-UD-IQ2_XS.gguf",
+       "size": 7625883648,
+       "kind": "gguf",
+       "quant_label": "IQ2_XS",
+       "quant_raw": "IQ2_XS",
+       "sha256": "be3842ebaaaf8412e434ce856cb05abb0ae9033494c61bff09b289a90d7f7f8e"
+      },
+      {
+       "path": "Qwen3.8-27B-UD-IQ3_XXS.gguf",
+       "file_name": "Qwen3.8-27B-UD-IQ3_XXS.gguf",
+       "size": 10934860704,
+       "kind": "gguf",
+       "quant_label": "IQ3_XXS",
+       "quant_raw": "IQ3_XXS",
+       "sha256": "c0b7c3038681ed2e3040456c1dd45f9858b6c2290bed172c70388a94874f3eee"
+      },
+      {
+       "path": "Qwen3.8-27B-UD-IQ4_XS.gguf",
+       "file_name": "Qwen3.8-27B-UD-IQ4_XS.gguf",
+       "size": 14352911264,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "4b194b34ecec99fdfb74caef84445ccd01c987de87d96ae8ca50dc434b4b0a38"
+      }
+     ]
+    },
+    {
+     "repo_id": "AtomicChat/Qwen4-35B-A3B-Uncensored-GGUF",
+     "downloads": 8804525,
+     "likes": 3285,
+     "last_modified": "2026-12-11T22:44:49.000Z",
+     "sha": "dbc6fe05b1d4f517c2a7f166f092b7ff91c844fd",
+     "files": [
+      {
+       "path": "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00001-of-00002.gguf",
+       "file_name": "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00001-of-00002.gguf",
+       "size": 11619170592,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "826c0e808837462bef133e96af5e3d32d36ad73d2b55aa73287af796e2ae1597"
+      },
+      {
+       "path": "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00002-of-00002.gguf",
+       "file_name": "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00002-of-00002.gguf",
+       "size": 11520258240,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "49b857ad091ade192fedea77effbb613853803ec78cfef2a021d0502106ad089"
+      },
+      {
+       "path": "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf",
+       "file_name": "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf",
+       "size": 12709689632,
+       "kind": "gguf",
+       "quant_label": "IQ2_XS",
+       "quant_raw": "IQ2_XS",
+       "sha256": "ea8aebb0039f5473b6c36191a45b71465df6c14935201aea24a77a38cac508ba"
+      },
+      {
+       "path": "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf",
+       "file_name": "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf",
+       "size": 11520258240,
+       "kind": "gguf",
+       "quant_label": "IQ2_XS",
+       "quant_raw": "IQ2_XS",
+       "sha256": "49b857ad091ade192fedea77effbb613853803ec78cfef2a021d0502106ad089"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Gemma",
+   "downloads": 28730602,
+   "models": [
+    {
+     "repo_id": "unsloth/gemma-4-26B-A4B-it-GGUF",
+     "downloads": 5797436,
+     "likes": 1397,
+     "last_modified": "2026-07-17T13:00:49.000Z",
+     "sha": "c099eb48e663fd284577b04978a94ffccb261841",
+     "files": [
+      {
+       "path": "gemma-4-26B-A4B-it-UD-IQ2_XXS.gguf",
+       "file_name": "gemma-4-26B-A4B-it-UD-IQ2_XXS.gguf",
+       "size": 9922480608,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "52f98e6fc6df62438dff8f57ac049f60b4c36acf93786b6aeeedc129acc02343"
+      },
+      {
+       "path": "gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf",
+       "file_name": "gemma-4-26B-A4B-it-UD-IQ3_XXS.gguf",
+       "size": 11416548832,
+       "kind": "gguf",
+       "quant_label": "IQ3_XXS",
+       "quant_raw": "IQ3_XXS",
+       "sha256": "3b7aec683e176e1d957d007e0fb590611d82aec4db358d99b7f9714b6bc7bfc2"
+      },
+      {
+       "path": "gemma-4-26B-A4B-it-UD-IQ4_XS.gguf",
+       "file_name": "gemma-4-26B-A4B-it-UD-IQ4_XS.gguf",
+       "size": 13597177568,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "babd1e389d386352f71600765d37390f7dc993fbfad6725caccf996ffe34aecf"
+      },
+      {
+       "path": "gemma-4-26B-A4B-it-UD-IQ4_NL.gguf",
+       "file_name": "gemma-4-26B-A4B-it-UD-IQ4_NL.gguf",
+       "size": 13613037280,
+       "kind": "gguf",
+       "quant_label": "IQ4_NL",
+       "quant_raw": "IQ4_NL",
+       "sha256": "eeb867f279ea5a3d52a0dc15fe8ada677b3328a328530957f3f9a5da93cb10b8"
+      }
+     ]
+    },
+    {
+     "repo_id": "turintech/gemma-4-E2B-it-Artemis-GGUF",
+     "downloads": 2509775,
+     "likes": 22,
+     "last_modified": "2026-11-16T12:08:35.000Z",
+     "sha": "58a5dbc8b32a1652cb440bad33fe1c864fe189c7",
+     "files": [
+      {
+       "path": "gemma-4-E2B-it-Artemis-IQ3_XXS.gguf",
+       "file_name": "gemma-4-E2B-it-Artemis-IQ3_XXS.gguf",
+       "size": 2051518464,
+       "kind": "gguf",
+       "quant_label": "IQ3_XXS",
+       "quant_raw": "IQ3_XXS",
+       "sha256": "66b7eebe3316775b6e0194b3b4da2888c32830d3c7e3c749b1e861d121e97aa9"
+      },
+      {
+       "path": "gemma-4-E2B-it-Artemis-IQ2_M.gguf",
+       "file_name": "gemma-4-E2B-it-Artemis-IQ2_M.gguf",
+       "size": 1780060160,
+       "kind": "gguf",
+       "quant_label": "IQ2_M",
+       "quant_raw": "IQ2_M",
+       "sha256": "61ecb5b0d2854afbc1436db7598465f77ccf63ec62210e75cc761e09ecb6d729"
+      },
+      {
+       "path": "gemma-4-E2B-it-Artemis-Q3_K_M.gguf",
+       "file_name": "gemma-4-E2B-it-Artemis-Q3_K_M.gguf",
+       "size": 2198319104,
+       "kind": "gguf",
+       "quant_label": "Q3_K_M",
+       "quant_raw": "Q3_K_M",
+       "sha256": "6bdb901ce3c468c626c5481076b9c56bc69a35fc3ad08c78b2b6cbede5cbd9da"
+      },
+      {
+       "path": "gemma-4-E2B-it-Artemis-Q3_K_L.gguf",
+       "file_name": "gemma-4-E2B-it-Artemis-Q3_K_L.gguf",
+       "size": 2308419584,
+       "kind": "gguf",
+       "quant_label": "Q3_K_L",
+       "quant_raw": "Q3_K_L",
+       "sha256": "1e207a449e37ea902de237aba1158f960a91bd344bee6edc5b0aa0dbce015621"
+      }
+     ]
+    },
+    {
+     "repo_id": "unsloth/gemma-4-12b-it-GGUF",
+     "downloads": 2144176,
+     "likes": 1007,
+     "last_modified": "2026-07-17T12:52:56.000Z",
+     "sha": "fc034cfff751157913579611efad8462ac1be606",
+     "files": [
+      {
+       "path": "gemma-4-12b-it-UD-IQ3_XXS.gguf",
+       "file_name": "gemma-4-12b-it-UD-IQ3_XXS.gguf",
+       "size": 4639716160,
+       "kind": "gguf",
+       "quant_label": "IQ3_XXS",
+       "quant_raw": "IQ3_XXS",
+       "sha256": "0cf13ac91a6c1b1aaaeae633181c75af0f1fa3da1a89abf2086038e105c789f0"
+      },
+      {
+       "path": "gemma-4-12b-it-IQ4_XS.gguf",
+       "file_name": "gemma-4-12b-it-IQ4_XS.gguf",
+       "size": 6375734080,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "b0037d0e0de0290177045ca214b2a0fb1079d18bde57842b3ca32f5b0cd76774"
+      },
+      {
+       "path": "gemma-4-12b-it-IQ4_NL.gguf",
+       "file_name": "gemma-4-12b-it-IQ4_NL.gguf",
+       "size": 6716357440,
+       "kind": "gguf",
+       "quant_label": "IQ4_NL",
+       "quant_raw": "IQ4_NL",
+       "sha256": "cc9aaaa7b03ccec47f4451de0e4bc569c176dbd630e790041c0a641a07f5854e"
+      },
+      {
+       "path": "gemma-4-12b-it-UD-IQ2_M.gguf",
+       "file_name": "gemma-4-12b-it-UD-IQ2_M.gguf",
+       "size": 4213353280,
+       "kind": "gguf",
+       "quant_label": "IQ2_M",
+       "quant_raw": "IQ2_M",
+       "sha256": "4bd2461d35398dbcf5f3d5f0c9ad91cac78ae35b556e3a81f315a0cc0815ae8c"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Granite",
+   "downloads": 12678093,
+   "models": [
+    {
+     "repo_id": "audio-cpp/audio.cpp-gguf",
+     "downloads": 11013676,
+     "likes": 362,
+     "last_modified": "2026-12-11T04:16:50.000Z",
+     "sha": "d10b30545a7488e023baf7e34833c26a431734d7",
+     "files": [
+      {
+       "path": "MiniMax-H3-Q4-GGUF/text_encoder_q4_k.gguf",
+       "file_name": "text_encoder_q4_k.gguf",
+       "size": 15270376000,
+       "kind": "gguf",
+       "quant_label": "Q4_K",
+       "quant_raw": "q4_k",
+       "sha256": "82985a5b59d83ab20cd5ba66195a1af380d9b66c76211e3bda9292a95830e55b"
+      },
+      {
+       "path": "PersonaPlex-GGUF/personaplex-7b-v1-q4_k.gguf",
+       "file_name": "personaplex-7b-v1-q4_k.gguf",
+       "size": 7860681248,
+       "kind": "gguf",
+       "quant_label": "Q4_K",
+       "quant_raw": "q4_k",
+       "sha256": "257347f65ed2cf563d44499144636f7999a78fe9547c27b5eb057b4ce9cc3665"
+      },
+      {
+       "path": "VibeVoice-ASR-Streaming-7B-GGUF/vibevoice-asr-streaming-7b-q4_k.gguf",
+       "file_name": "vibevoice-asr-streaming-7b-q4_k.gguf",
+       "size": 5859086656,
+       "kind": "gguf",
+       "quant_label": "Q4_K",
+       "quant_raw": "q4_k",
+       "sha256": "4d9b83a02242d45146c44054cd46ed2e84e1cf75c4487b0af8604587d8421568"
+      },
+      {
+       "path": "KugelAudio-0-Open-GGUF/kugelaudio-0-open-q4_k.gguf",
+       "file_name": "kugelaudio-0-open-q4_k.gguf",
+       "size": 5732997442,
+       "kind": "gguf",
+       "quant_label": "Q4_K",
+       "quant_raw": "q4_k",
+       "sha256": "38a79cf4ffdcdeed69dc05d6350fc88042f951f952924799f59a0b93bc3895e9"
+      }
+     ]
+    },
+    {
+     "repo_id": "ibm-granite/granite-4.2-8b-GGUF",
+     "downloads": 340407,
+     "likes": 56,
+     "last_modified": "2026-11-30T21:16:14.000Z",
+     "sha": "40810e10af3567962da08f06a982d795f4238bd5",
+     "files": [
+      {
+       "path": "granite-4.2-8b-Q3_K_S.gguf",
+       "file_name": "granite-4.2-8b-Q3_K_S.gguf",
+       "size": 3942957184,
+       "kind": "gguf",
+       "quant_label": "Q3_K_S",
+       "quant_raw": "Q3_K_S",
+       "sha256": "7b9849e1d501e7d85a6a7ef1c9acc23733c5bb1b63ecf0bac1c48bbdb6b5500c"
+      },
+      {
+       "path": "granite-4.2-8b-Q3_K_M.gguf",
+       "file_name": "granite-4.2-8b-Q3_K_M.gguf",
+       "size": 4347052160,
+       "kind": "gguf",
+       "quant_label": "Q3_K_M",
+       "quant_raw": "Q3_K_M",
+       "sha256": "921fd8b015a34420607300831cf70ed306581b9bf33742ae804e42b894a2ca9a"
+      },
+      {
+       "path": "granite-4.2-8b-Q3_K_L.gguf",
+       "file_name": "granite-4.2-8b-Q3_K_L.gguf",
+       "size": 4699897984,
+       "kind": "gguf",
+       "quant_label": "Q3_K_L",
+       "quant_raw": "Q3_K_L",
+       "sha256": "6230bceb89841b65d0455019f134a47fb6f4316dbc1f909747ec4329518220eb"
+      },
+      {
+       "path": "granite-4.2-8b-Q4_K_S.gguf",
+       "file_name": "granite-4.2-8b-Q4_K_S.gguf",
+       "size": 5090820224,
+       "kind": "gguf",
+       "quant_label": "Q4_K_S",
+       "quant_raw": "Q4_K_S",
+       "sha256": "6b2438a9177be0883b27722dadd5271c8e18806e068a7fc30a42c481c000c092"
+      }
+     ]
+    },
+    {
+     "repo_id": "ibm-granite/granite-4.2-3b-GGUF",
+     "downloads": 326993,
+     "likes": 55,
+     "last_modified": "2026-09-02T22:06:48.000Z",
+     "sha": "c40945d71cd90f249a56985e8155551a9188dc30",
+     "files": [
+      {
+       "path": "granite-4.2-3b-Q3_K_S.gguf",
+       "file_name": "granite-4.2-3b-Q3_K_S.gguf",
+       "size": 1677207072,
+       "kind": "gguf",
+       "quant_label": "Q3_K_S",
+       "quant_raw": "Q3_K_S",
+       "sha256": "cd7dd8e5c38523514d70083e4cbd88a0cecb5c8f86ef57cd0b80c15b84aa369e"
+      },
+      {
+       "path": "granite-4.2-3b-Q3_K_M.gguf",
+       "file_name": "granite-4.2-3b-Q3_K_M.gguf",
+       "size": 1835968032,
+       "kind": "gguf",
+       "quant_label": "Q3_K_M",
+       "quant_raw": "Q3_K_M",
+       "sha256": "cf620d4d440f544ece5e6257ed86539d7729d75c3585c9e17dd74d2632a34322"
+      },
+      {
+       "path": "granite-4.2-3b-Q3_K_L.gguf",
+       "file_name": "granite-4.2-3b-Q3_K_L.gguf",
+       "size": 1974576672,
+       "kind": "gguf",
+       "quant_label": "Q3_K_L",
+       "quant_raw": "Q3_K_L",
+       "sha256": "99f8a87638f740420b415017901e1b23a3701e4f12b76cf42518bdaa01482e83"
+      },
+      {
+       "path": "granite-4.2-3b-Q4_K_S.gguf",
+       "file_name": "granite-4.2-3b-Q4_K_S.gguf",
+       "size": 2142881312,
+       "kind": "gguf",
+       "quant_label": "Q4_K_S",
+       "quant_raw": "Q4_K_S",
+       "sha256": "2719546cd7202b70099aa6b9e03b4d4d69851bef12089bcf5c351a72b61a1de9"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "MiniMax",
+   "downloads": 11276258,
+   "models": [
+    {
+     "repo_id": "unsloth/MiniMax-H3-GGUF",
+     "downloads": 3751541,
+     "likes": 460,
+     "last_modified": "2026-10-16T12:52:16.000Z",
+     "sha": "babc040eff0084465460ead58fdb8ec44296f8dd",
+     "files": [
+      {
+       "path": "qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
+       "file_name": "qwen3vl_32b_minimax_h3-Q4_K_M.gguf",
+       "size": 18218065024,
+       "kind": "gguf",
+       "quant_label": "Q4_K_M",
+       "quant_raw": "Q4_K_M",
+       "sha256": "11e6efe70a57ce7f4838c47bdbd1a1c4b8ce10e2b7747f1b065990b70f4b05fc"
+      },
+      {
+       "path": "minimax_h3_fl2va_pruned-Q2_K.gguf",
+       "file_name": "minimax_h3_fl2va_pruned-Q2_K.gguf",
+       "size": 6724190304,
+       "kind": "gguf",
+       "quant_label": "Q2_K",
+       "quant_raw": "Q2_K",
+       "sha256": "696866a3c98ea0bb7e96b8a273aafb7c588ca8e6fb669303956eb270cedb68aa"
+      },
+      {
+       "path": "minimax_h3_ref2va_pruned-Q2_K.gguf",
+       "file_name": "minimax_h3_ref2va_pruned-Q2_K.gguf",
+       "size": 6678171744,
+       "kind": "gguf",
+       "quant_label": "Q2_K",
+       "quant_raw": "Q2_K",
+       "sha256": "12089d0a9935b3616c19e430a2e9e0e14e4b391f773363a167619ad245c1ab6f"
+      },
+      {
+       "path": "minimax_h3_fl2va_pruned-Q3_K.gguf",
+       "file_name": "minimax_h3_fl2va_pruned-Q3_K.gguf",
+       "size": 8759328864,
+       "kind": "gguf",
+       "quant_label": "Q3_K",
+       "quant_raw": "Q3_K",
+       "sha256": "2c3cadbcc87ce2ed550b9be1e3b099198ba31a33a83f051411254c5149f6f59f"
+      }
+     ]
+    },
+    {
+     "repo_id": "DeepBeepMeep/MiniMax-H3",
+     "downloads": 1855265,
+     "likes": 97,
+     "last_modified": "2026-12-12T13:17:04.000Z",
+     "sha": "cabb35546bb6bbe41b9ceaae5a19cf5bbf861e66",
+     "files": [
+      {
+       "path": "Qwen3-VL-32B-Instruct/qwen3vl-32B-MiniMax-H3-Q4_K_M.gguf",
+       "file_name": "qwen3vl-32B-MiniMax-H3-Q4_K_M.gguf",
+       "size": 14576977888,
+       "kind": "gguf",
+       "quant_label": "Q4_K_M",
+       "quant_raw": "Q4_K_M",
+       "sha256": "1bf75e038c5895b97b6ea16cc1e3d32076254b06ec3df10657650d86dc82279e"
+      },
+      {
+       "path": "Qwen3-VL-32B-Instruct/qwen3vl-32B-MiniMax-H3-Q2_K.gguf",
+       "file_name": "qwen3vl-32B-MiniMax-H3-Q2_K.gguf",
+       "size": 8487968160,
+       "kind": "gguf",
+       "quant_label": "Q2_K",
+       "quant_raw": "Q2_K",
+       "sha256": "5bbc11d0b3ef197c98df2ce8f05de8fbb8eb5917cd91c33d0b59f93759b34914"
+      },
+      {
+       "path": "MiniMax-H3-Image_bf16.safetensors",
+       "file_name": "MiniMax-H3-Image_bf16.safetensors",
+       "size": 66289412440,
+       "kind": "raw",
+       "quant_label": "BF16",
+       "quant_raw": "bf16",
+       "sha256": "fc591bb25bf3150c23b25052ece57730da1b174317ddb3bd0c0906bcd4e541ff"
+      },
+      {
+       "path": "MiniMax-H3-FL2VA_bf16.safetensors",
+       "file_name": "MiniMax-H3-FL2VA_bf16.safetensors",
+       "size": 66280486944,
+       "kind": "raw",
+       "quant_label": "BF16",
+       "quant_raw": "bf16",
+       "sha256": "f10704606e376815298cb6bd9d94ea721346b62cd840177cd3723971edd83367"
+      }
+     ]
+    },
+    {
+     "repo_id": "Hearthscale/MiniMax-H3-Image-GGUF",
+     "downloads": 1208368,
+     "likes": 29,
+     "last_modified": "2026-11-10T22:14:50.000Z",
+     "sha": "2cd99b1e7307385b61def10c5caf0cbbef3aaaa2",
+     "files": [
+      {
+       "path": "minimax_h3_image_pruned-Q3_K_M.gguf",
+       "file_name": "minimax_h3_image_pruned-Q3_K_M.gguf",
+       "size": 8768254560,
+       "kind": "gguf",
+       "quant_label": "Q3_K_M",
+       "quant_raw": "Q3_K_M",
+       "sha256": "17eda720f765574486194e733e6714d939cd6bdcf45078dd41893ca480ea7371"
+      },
+      {
+       "path": "minimax_h3_image_pruned-Q4_K_M.gguf",
+       "file_name": "minimax_h3_image_pruned-Q4_K_M.gguf",
+       "size": 11429589600,
+       "kind": "gguf",
+       "quant_label": "Q4_K_M",
+       "quant_raw": "Q4_K_M",
+       "sha256": "13fc0add19eaf268ac4ad38704e312c634627feb443ffa89c9a4dce6301926d2"
+      },
+      {
+       "path": "minimax_h3_image_pruned-Q5_K_M.gguf",
+       "file_name": "minimax_h3_image_pruned-Q5_K_M.gguf",
+       "size": 13934375520,
+       "kind": "gguf",
+       "quant_label": "Q5_K_M",
+       "quant_raw": "Q5_K_M",
+       "sha256": "ffa23930b28cbc44946c4e07039810b35a0c8f3437bf7acae919182f8f644d57"
+      },
+      {
+       "path": "minimax_h3_image_pruned-Q8_0.gguf",
+       "file_name": "minimax_h3_image_pruned-Q8_0.gguf",
+       "size": 21447217248,
+       "kind": "gguf",
+       "quant_label": "Q8_0",
+       "quant_raw": "Q8_0",
+       "sha256": "311889a1d8e28122c6b9bd1322d7e46e9d56a60bb1b75b269c87f2855c051640"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "DeepSeek",
+   "downloads": 9634398,
+   "models": [
+    {
+     "repo_id": "ISTA-DASLab/DeepSeek-V4.1-Flash-1017-GSQ-RCO-GGUF",
+     "downloads": 2055096,
+     "likes": 657,
+     "last_modified": "2026-10-28T21:27:34.000Z",
+     "sha": "65d53bc8be65123e255ff02f3ded958b6dbf54fd",
+     "files": [
+      {
+       "path": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00006.gguf",
+       "file_name": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00003-of-00006.gguf",
+       "size": 39736712000,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "8168d0998fc494def2e1952d83c131425a108660aae9d29190f5a8670ab62b48"
+      },
+      {
+       "path": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00006.gguf",
+       "file_name": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00002-of-00006.gguf",
+       "size": 39535781184,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "25af3785ccf925f54137e1ead4c481a8952315dc0b1af6519a99407f67bce8f3"
+      },
+      {
+       "path": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00006.gguf",
+       "file_name": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00004-of-00006.gguf",
+       "size": 39036908384,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "9eb9b4de1968f150dfc207eb31c27be9cd9b5666a9a6246bde8a22b184b4bee0"
+      },
+      {
+       "path": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00005-of-00006.gguf",
+       "file_name": "DeepSeek-V4.1-Flash-1017-GSQ-RCO-IQ2_XXS-00005-of-00006.gguf",
+       "size": 19923784832,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "7e35f6b4e6fc46f6c4b152b593d84d683c5ece695ae6ad734f556198c041bec1"
+      }
+     ]
+    },
+    {
+     "repo_id": "mradermacher/DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic-GGUF",
+     "downloads": 1304645,
+     "likes": 388,
+     "last_modified": "2026-11-12T21:21:59.000Z",
+     "sha": "a713868aa6cd2df2225dee8f77d1b8b07414d742",
+     "files": [
+      {
+       "path": "DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.IQ4_XS.gguf",
+       "file_name": "DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.IQ4_XS.gguf",
+       "size": 5357877088,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "4a6f3ad847692397fd9852f1b6799b75597c29e9a2205cbe292b97770404f00c"
+      },
+      {
+       "path": "DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q3_K_S.gguf",
+       "file_name": "DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q3_K_S.gguf",
+       "size": 4364023648,
+       "kind": "gguf",
+       "quant_label": "Q3_K_S",
+       "quant_raw": "Q3_K_S",
+       "sha256": "6278b426be309ad2fe24d10f95a01484c2391593c6fa063c91fd7b19a2b690fd"
+      },
+      {
+       "path": "DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q3_K_M.gguf",
+       "file_name": "DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q3_K_M.gguf",
+       "size": 4737611616,
+       "kind": "gguf",
+       "quant_label": "Q3_K_M",
+       "quant_raw": "Q3_K_M",
+       "sha256": "fc4da244a865eeb4203c86c9b0240e7e181d7723d400d5f2bb6f84ffbdf7d889"
+      },
+      {
+       "path": "DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q3_K_L.gguf",
+       "file_name": "DeepSeek-V4-Pro-Qwen3.5-9B-UNCENSORED-heretic.Q3_K_L.gguf",
+       "size": 5048514400,
+       "kind": "gguf",
+       "quant_label": "Q3_K_L",
+       "quant_raw": "Q3_K_L",
+       "sha256": "5a72bd12cddd2ae34d0a13a8e6c42605a18e6e54c3cebf3f4382fedbbce7bd10"
+      }
+     ]
+    },
+    {
+     "repo_id": "huihui-ai/Huihui-DeepSeek-V4-Flash-abliterated-ds4-GGUF",
+     "downloads": 940744,
+     "likes": 184,
+     "last_modified": "2026-06-06T23:43:01.000Z",
+     "sha": "f06f59bce3c36b3282b75c9fe2621c83c9399d10",
+     "files": [
+      {
+       "path": "Huihui-DeepSeek-V4-Flash-BF16-abliterated-ds4-Q2_K.gguf",
+       "file_name": "Huihui-DeepSeek-V4-Flash-BF16-abliterated-ds4-Q2_K.gguf",
+       "size": 99705676384,
+       "kind": "gguf",
+       "quant_label": "Q2_K",
+       "quant_raw": "Q2_K",
+       "sha256": "cfca919280118fd332afecbd3d3030807b27cbf270c0fcf804d7da1814a33340"
+      },
+      {
+       "path": "Huihui-DeepSeek-V4-Flash-BF16-abliterated-ds4-Q4_K.gguf",
+       "file_name": "Huihui-DeepSeek-V4-Flash-BF16-abliterated-ds4-Q4_K.gguf",
+       "size": 164633502304,
+       "kind": "gguf",
+       "quant_label": "Q4_K",
+       "quant_raw": "Q4_K",
+       "sha256": "39f3e232fc6c4e1a42a60bf7842c86bd3f1db53e7231e07047f430a713a5f97e"
+      },
+      {
+       "path": "DeepSeek-V4-Flash-MTP-Q4K-Q8_0-F32.gguf",
+       "file_name": "DeepSeek-V4-Flash-MTP-Q4K-Q8_0-F32.gguf",
+       "size": 3807602400,
+       "kind": "gguf",
+       "quant_label": "Q8_0",
+       "quant_raw": "Q8_0",
+       "sha256": "afd481ee689dce9037f70f39085fcdae5a5b096d521cdad43b19fa52bf8f4083"
+      },
+      {
+       "path": "Huihui-DeepSeek-V4-Flash-BF16-abliterated-ds4-Q2.gguf",
+       "file_name": "Huihui-DeepSeek-V4-Flash-BF16-abliterated-ds4-Q2.gguf",
+       "size": 86720111200,
+       "kind": "gguf",
+       "quant_label": "BF16",
+       "quant_raw": "BF16",
+       "sha256": "0abedca3dc470460fd1a5eae8e155c30f14a6584c807674bb9dff3bcf4f9f3d9"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Nemotron",
+   "downloads": 5294953,
+   "models": [
+    {
+     "repo_id": "turintech/Nemotron-3.5-Bolt-E4B-Artemis-GGUF",
+     "downloads": 2228481,
+     "likes": 14,
+     "last_modified": "2026-11-16T12:08:41.000Z",
+     "sha": "05bdadeeeab4678c065cf425ba7368c56f5dd224",
+     "files": [
+      {
+       "path": "Nemotron-3.5-Bolt-E4B-Artemis-IQ2_XXS.gguf",
+       "file_name": "Nemotron-3.5-Bolt-E4B-Artemis-IQ2_XXS.gguf",
+       "size": 3059094848,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "be19850c42ade881e1899a561ca26de80dbe46bc44962652adab8b8c66ff3109"
+      },
+      {
+       "path": "Nemotron-3.5-Bolt-E4B-Artemis-IQ3_XXS.gguf",
+       "file_name": "Nemotron-3.5-Bolt-E4B-Artemis-IQ3_XXS.gguf",
+       "size": 3699301376,
+       "kind": "gguf",
+       "quant_label": "IQ3_XXS",
+       "quant_raw": "IQ3_XXS",
+       "sha256": "a92891d51c8c3c0118abb950f4bc5baa8950b6de0bb363561508dea1d3127851"
+      },
+      {
+       "path": "Nemotron-3.5-Bolt-E4B-Artemis-IQ2_M.gguf",
+       "file_name": "Nemotron-3.5-Bolt-E4B-Artemis-IQ2_M.gguf",
+       "size": 3480122688,
+       "kind": "gguf",
+       "quant_label": "IQ2_M",
+       "quant_raw": "IQ2_M",
+       "sha256": "6afb7f5a2b1c9f00a9c04de930ccebfbcfb6458fdea989741696ab5474bd8a3c"
+      },
+      {
+       "path": "Nemotron-3.5-Bolt-E4B-Artemis-IQ1_M.gguf",
+       "file_name": "Nemotron-3.5-Bolt-E4B-Artemis-IQ1_M.gguf",
+       "size": 2666394944,
+       "kind": "gguf",
+       "quant_label": "IQ1_M",
+       "quant_raw": "IQ1_M",
+       "sha256": "28927e836abbd46efc8815e93f680da4a7194600bf2c5087532a38a65c3a60fd"
+      }
+     ]
+    },
+    {
+     "repo_id": "unsloth/NVIDIA-Nemotron-3.5-Bolt-E4B-GGUF",
+     "downloads": 638618,
+     "likes": 256,
+     "last_modified": "2026-10-24T04:00:15.000Z",
+     "sha": "b738967d6da3441a7d1c71fcec15e49e32e16ecd",
+     "files": [
+      {
+       "path": "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-IQ3_XXS.gguf",
+       "file_name": "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-IQ3_XXS.gguf",
+       "size": 3703968960,
+       "kind": "gguf",
+       "quant_label": "IQ3_XXS",
+       "quant_raw": "IQ3_XXS",
+       "sha256": "e678b2bdc79a31a6f954062fedeb43b41e5bab105c3743a4d1a1926f2a9be173"
+      },
+      {
+       "path": "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-IQ2_M.gguf",
+       "file_name": "NVIDIA-Nemotron-3.5-Bolt-E4B-UD-IQ2_M.gguf",
+       "size": 3531578560,
+       "kind": "gguf",
+       "quant_label": "IQ2_M",
+       "quant_raw": "IQ2_M",
+       "sha256": "070456a111a8431a32ba72a506f76e71f5ada7c684371fd63cf9083b24551795"
+      },
+      {
+       "path": "mmproj-Q8_0.gguf",
+       "file_name": "mmproj-Q8_0.gguf",
+       "size": 559875776,
+       "kind": "gguf",
+       "quant_label": "Q8_0",
+       "quant_raw": "Q8_0",
+       "sha256": "6e0602540b342560e0ec62b182e8ea3bf54cc8e352b5e912f20cbb7a847cf23d"
+      },
+      {
+       "path": "dflash-NVIDIA-Nemotron-3.5-Bolt-E4B-Q8_0.gguf",
+       "file_name": "dflash-NVIDIA-Nemotron-3.5-Bolt-E4B-Q8_0.gguf",
+       "size": 398892256,
+       "kind": "gguf",
+       "quant_label": "Q8_0",
+       "quant_raw": "Q8_0",
+       "sha256": "9a63662ae8395b8bfc1a1b00d7a9ef354120f172704bd6ba88d3870cf22d4d03"
+      }
+     ]
+    },
+    {
+     "repo_id": "ggml-org/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-GGUF",
+     "downloads": 494780,
+     "likes": 41,
+     "last_modified": "2026-12-01T08:21:03.000Z",
+     "sha": "75d8aba6a80eb9481ae3802f39ed8abb06d6e2e0",
+     "files": [
+      {
+       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
+       "file_name": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
+       "size": 18898091616,
+       "kind": "gguf",
+       "quant_label": "Q4_0",
+       "quant_raw": "Q4_0",
+       "sha256": "b09a3de2c7459c63590e23f4ddc52670d12dc7c28fd834e71cb6c917423b133b"
+      },
+      {
+       "path": "mtp-NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
+       "file_name": "mtp-NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q4_0.gguf",
+       "size": 1155907552,
+       "kind": "gguf",
+       "quant_label": "Q4_0",
+       "quant_raw": "Q4_0",
+       "sha256": "04a4dd5c6fe79d12683be47faf186885fa1bc6930ce3eed0585d3038c1cad0f1"
+      },
+      {
+       "path": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q8_0.gguf",
+       "file_name": "NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q8_0.gguf",
+       "size": 33585495648,
+       "kind": "gguf",
+       "quant_label": "Q8_0",
+       "quant_raw": "Q8_0",
+       "sha256": "dad34ec5cb8da3147ad8666bde0d59c4c7845e5d070a8011b29108326d741a06"
+      },
+      {
+       "path": "mtp-NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q8_0.gguf",
+       "file_name": "mtp-NVIDIA-Nemotron-3.5-Lightning-30B-A3B-Q8_0.gguf",
+       "size": 2175713248,
+       "kind": "gguf",
+       "quant_label": "Q8_0",
+       "quant_raw": "Q8_0",
+       "sha256": "8e17ea2a31a805ee969a3b276b759cefa303f03af48cb2114bcc839af7c1aa34"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "GLM",
+   "downloads": 5087862,
+   "models": [
+    {
+     "repo_id": "peasantsmith/GLM-5.3-Flash-Maya-GGUF",
+     "downloads": 2347819,
+     "likes": 147,
+     "last_modified": "2026-11-19T11:45:19.000Z",
+     "sha": "6f6c6a8394c32f556c09bea0a06dce0b76a3dc37",
+     "files": [
+      {
+       "path": "Maya-S-v2-IQ2_XXS/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS-00001-of-00003.gguf",
+       "file_name": "GLM-5.3-Flash-Maya-S-v2-IQ2_XXS-00001-of-00003.gguf",
+       "size": 47835993056,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "e56ef50efd71d81ddf6249e08bd2ef5af96ed348c2b7a004491d46168d0ecaa7"
+      },
+      {
+       "path": "Maya-S-v2-IQ2_XXS/GLM-5.3-Flash-Maya-S-v2-IQ2_XXS-00002-of-00003.gguf",
+       "file_name": "GLM-5.3-Flash-Maya-S-v2-IQ2_XXS-00002-of-00003.gguf",
+       "size": 47797478080,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "2d65d88a69f8dc124c8d24bd33b33161ddab218918b4253ad4f500aeede84df5"
+      },
+      {
+       "path": "Maya-S24/GLM-5.3-Flash-Maya-S24-IQ2_XXS_S-00002-of-00003.gguf",
+       "file_name": "GLM-5.3-Flash-Maya-S24-IQ2_XXS_S-00002-of-00003.gguf",
+       "size": 46982144736,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "4bd445da3a0128a9c5b32228c924e0a622aa4a132c7a8dc9a2c207a4beea8e34"
+      },
+      {
+       "path": "Maya-S24/GLM-5.3-Flash-Maya-S24-IQ2_XXS_S-00001-of-00003.gguf",
+       "file_name": "GLM-5.3-Flash-Maya-S24-IQ2_XXS_S-00001-of-00003.gguf",
+       "size": 46886573024,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "8ebd5c74bcf65ece2a8699b7b6fd2b8d177f350ed252cee252fdd99b86a0138c"
+      }
+     ]
+    },
+    {
+     "repo_id": "unsloth/GLM-5.3-Flash-GGUF",
+     "downloads": 869493,
+     "likes": 553,
+     "last_modified": "2026-10-05T22:23:39.000Z",
+     "sha": "a38483c8cd5df544f53d70fb281afe97369d5ab6",
+     "files": [
+      {
+       "path": "UD-IQ2_XXS/GLM-5.3-Flash-UD-IQ2_XXS-00002-of-00004.gguf",
+       "file_name": "GLM-5.3-Flash-UD-IQ2_XXS-00002-of-00004.gguf",
+       "size": 49896298080,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "d51a3d9ca05022d53e71753df75ee64ed5fd4e47655650ae023e9717b3ec158d"
+      },
+      {
+       "path": "UD-IQ2_XXS/GLM-5.3-Flash-UD-IQ2_XXS-00003-of-00004.gguf",
+       "file_name": "GLM-5.3-Flash-UD-IQ2_XXS-00003-of-00004.gguf",
+       "size": 49248507840,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "89180f13784dc1128586b98adf1ca876279881a20bc4f01747703ce352563372"
+      },
+      {
+       "path": "UD-IQ2_XXS/GLM-5.3-Flash-UD-IQ2_XXS-00004-of-00004.gguf",
+       "file_name": "GLM-5.3-Flash-UD-IQ2_XXS-00004-of-00004.gguf",
+       "size": 2690716000,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "9e0ef47daa1fdffce3cf2ac1594ce4634d176ad018be6e692729757f38d5fbf6"
+      },
+      {
+       "path": "UD-IQ2_XXS/GLM-5.3-Flash-UD-IQ2_XXS-00001-of-00004.gguf",
+       "file_name": "GLM-5.3-Flash-UD-IQ2_XXS-00001-of-00004.gguf",
+       "size": 9429984,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "337870cefce5fb34b2aa3ade54a0fbf61676697f7f9a906670c20edde74561f4"
+      }
+     ]
+    },
+    {
+     "repo_id": "SyndicateLabs/GLM-5.3-Flash-CYBERSECURITY-GGUF",
+     "downloads": 529486,
+     "likes": 57,
+     "last_modified": "2026-09-15T07:14:08.000Z",
+     "sha": "e8b51a5b8a4519cf12a54b4982fe9c791920cf28",
+     "files": [
+      {
+       "path": "GLM-5.3-Flash-CYBER-IQ4_XS-MTP.gguf",
+       "file_name": "GLM-5.3-Flash-CYBER-IQ4_XS-MTP.gguf",
+       "size": 175981445920,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "d1dabf471685d1f6758bbccc24ca4fc690d8a33dba7675948ce6961c2793c908"
+      },
+      {
+       "path": "GLM-5.3-Flash-CYBER-IQ2_M-MTP.gguf",
+       "file_name": "GLM-5.3-Flash-CYBER-IQ2_M-MTP.gguf",
+       "size": 121865093920,
+       "kind": "gguf",
+       "quant_label": "IQ2_M",
+       "quant_raw": "IQ2_M",
+       "sha256": "b1f9c1dca5b739c2f264279f1a98e4a7955d0b8ed821e6f573015b819c9f34f8"
+      },
+      {
+       "path": "GLM-5.3-Flash-CYBER-IQ2_M.gguf",
+       "file_name": "GLM-5.3-Flash-CYBER-IQ2_M.gguf",
+       "size": 115537726208,
+       "kind": "gguf",
+       "quant_label": "IQ2_M",
+       "quant_raw": "IQ2_M",
+       "sha256": "0fbbc43874f8cd50168d96c4db54fd3d0b26953db6549b1529a0fa977d5ed5f2"
+      },
+      {
+       "path": "GLM-5.3-Flash-CYBER-IQ3_M-MTP.gguf",
+       "file_name": "GLM-5.3-Flash-CYBER-IQ3_M-MTP.gguf",
+       "size": 154853950240,
+       "kind": "gguf",
+       "quant_label": "IQ3_M",
+       "quant_raw": "IQ3_M",
+       "sha256": "be53cda9581634506a6237297a076863bb064aaca04d78acb59370434c7f4830"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "MiniCPM",
+   "downloads": 2325705,
+   "models": [
+    {
+     "repo_id": "openbmb/MiniCPM5-2B-GGUF",
+     "downloads": 811631,
+     "likes": 402,
+     "last_modified": "2026-11-11T03:36:23.000Z",
+     "sha": "8ad02b786ab81e33d465e1c80562640c55ab2877",
+     "files": [
+      {
+       "path": "MiniCPM5-2B-Q4_K_M.gguf",
+       "file_name": "MiniCPM5-2B-Q4_K_M.gguf",
+       "size": 1561318368,
+       "kind": "gguf",
+       "quant_label": "Q4_K_M",
+       "quant_raw": "Q4_K_M",
+       "sha256": "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd"
+      },
+      {
+       "path": "MiniCPM5-2B-Q8_0.gguf",
+       "file_name": "MiniCPM5-2B-Q8_0.gguf",
+       "size": 2679710688,
+       "kind": "gguf",
+       "quant_label": "Q8_0",
+       "quant_raw": "Q8_0",
+       "sha256": "c5415f8989bf88a8288f1b55a3cc371af53c07b0faa220a63bd7a990cfaba078"
+      },
+      {
+       "path": "MiniCPM5-2B-F16.gguf",
+       "file_name": "MiniCPM5-2B-F16.gguf",
+       "size": 5039006688,
+       "kind": "gguf",
+       "quant_label": "F16",
+       "quant_raw": "F16",
+       "sha256": "0ffba3682a853295566b98bc38c0ab755d6b2d91b994bc031ed727a08cfcdf25"
+      }
+     ]
+    },
+    {
+     "repo_id": "AtomicChat/MiniCPM-V-4.7-35B-A3B-Uncensored-GGUF",
+     "downloads": 808106,
+     "likes": 60,
+     "last_modified": "2026-10-28T10:33:51.000Z",
+     "sha": "e9a10697334708b3bec654bbf42429917c16271b",
+     "files": [
+      {
+       "path": "MiniCPM-V-4.7-35B-A3B-Uncensored-AD-Q4_K-IQ4_XS.gguf",
+       "file_name": "MiniCPM-V-4.7-35B-A3B-Uncensored-AD-Q4_K-IQ4_XS.gguf",
+       "size": 20125153792,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "d093816e23b9cdd512d8b3dcb44a3fda22f656bf3c8b4f731ce8928e7ef7664c"
+      },
+      {
+       "path": "MiniCPM-V-4.7-35B-A3B-Uncensored-AD-Q5_K-Q4_K.gguf",
+       "file_name": "MiniCPM-V-4.7-35B-A3B-Uncensored-AD-Q5_K-Q4_K.gguf",
+       "size": 22138419712,
+       "kind": "gguf",
+       "quant_label": "Q4_K",
+       "quant_raw": "Q4_K",
+       "sha256": "edd3a4f200401fbddcf5abb9243ad34932fb0a7d37f92e457e32c9c6b3fd3339"
+      },
+      {
+       "path": "MiniCPM-V-4.7-35B-A3B-Uncensored-AD-Q6_K.gguf",
+       "file_name": "MiniCPM-V-4.7-35B-A3B-Uncensored-AD-Q6_K.gguf",
+       "size": 29100964352,
+       "kind": "gguf",
+       "quant_label": "Q6_K",
+       "quant_raw": "Q6_K",
+       "sha256": "b5a5bfa9c3bdbad6a7225ec63afa9eb0bcf3327881372649c44c5e9c4d32966b"
+      },
+      {
+       "path": "mmproj-MiniCPM-V-4.7-35B-A3B-Uncensored-BF16.gguf",
+       "file_name": "mmproj-MiniCPM-V-4.7-35B-A3B-Uncensored-BF16.gguf",
+       "size": 1119575968,
+       "kind": "gguf",
+       "quant_label": "BF16",
+       "quant_raw": "BF16",
+       "sha256": "ca746ac0b2d2ff3491e8a4994b04df7554fef2daea9ae4408a9765b81f8c30bc"
+      }
+     ]
+    },
+    {
+     "repo_id": "openbmb/MiniCPM-V-4.7-35B-A3B-gguf",
+     "downloads": 303260,
+     "likes": 251,
+     "last_modified": "2026-11-11T03:36:11.000Z",
+     "sha": "adc779c0f3c4936016d7124395ccf260ec696567",
+     "files": [
+      {
+       "path": "MiniCPM-V-4_7-35B-A3B-IQ3_XS.gguf",
+       "file_name": "MiniCPM-V-4_7-35B-A3B-IQ3_XS.gguf",
+       "size": 14483689408,
+       "kind": "gguf",
+       "quant_label": "IQ3_XS",
+       "quant_raw": "IQ3_XS",
+       "sha256": "a01df9378ee4c53ad2f7c2fda93bb2e2ece8a40112a81687b204717ed8896d32"
+      },
+      {
+       "path": "thinking/MiniCPM-V-4_7-35B-A3B-IQ3_XS-thinking.gguf",
+       "file_name": "MiniCPM-V-4_7-35B-A3B-IQ3_XS-thinking.gguf",
+       "size": 14483689408,
+       "kind": "gguf",
+       "quant_label": "IQ3_XS",
+       "quant_raw": "IQ3_XS",
+       "sha256": "fd36315278ea01b3ccab577cea94a5b6e9f4f24522039e0655ad6570737c74c1"
+      },
+      {
+       "path": "MiniCPM-V-4_7-35B-A3B-IQ4_XS.gguf",
+       "file_name": "MiniCPM-V-4_7-35B-A3B-IQ4_XS.gguf",
+       "size": 18728286400,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "fce60c709a7f22098980bda5b9b59e0969f4847b2657a2d91a6fe90ff14cefe9"
+      },
+      {
+       "path": "thinking/MiniCPM-V-4_7-35B-A3B-IQ4_XS-thinking.gguf",
+       "file_name": "MiniCPM-V-4_7-35B-A3B-IQ4_XS-thinking.gguf",
+       "size": 18728286400,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "bbdaab745226517a70b853fd405b112f048445108bdb1a97906f4428817f0633"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "GPT-OSS",
+   "downloads": 1917739,
+   "models": [
+    {
+     "repo_id": "ggml-org/gpt-oss-20b-GGUF",
+     "downloads": 654209,
+     "likes": 213,
+     "last_modified": "2026-11-12T09:57:40.000Z",
+     "sha": "41e8a94d15d62070b36cf4553a0250717ecf46b8",
+     "files": [
+      {
+       "path": "eagle3-gpt-oss-20b-Q8_0.gguf",
+       "file_name": "eagle3-gpt-oss-20b-Q8_0.gguf",
+       "size": 921488000,
+       "kind": "gguf",
+       "quant_label": "Q8_0",
+       "quant_raw": "Q8_0",
+       "sha256": "6955f98a701e97a8c969f3ff33be8ba17b35bd60e5ac96258d2c42d710c7d63f"
+      },
+      {
+       "path": "gpt-oss-20b-MXFP4.gguf",
+       "file_name": "gpt-oss-20b-MXFP4.gguf",
+       "size": 12109566624,
+       "kind": "gguf",
+       "quant_label": "MXFP4",
+       "quant_raw": "MXFP4",
+       "sha256": "27cd6c432c7672cb812a92f611cf3ba7bbc35928262bb1e1253ff4ee6ae35901"
+      },
+      {
+       "path": "eagle3-gpt-oss-20b-BF16.gguf",
+       "file_name": "eagle3-gpt-oss-20b-BF16.gguf",
+       "size": 1722588800,
+       "kind": "gguf",
+       "quant_label": "BF16",
+       "quant_raw": "BF16",
+       "sha256": "b82e890aa1a5bc6270ea39434e8995e9039b2d706aed4e6a9346e5cc60ab65aa"
+      }
+     ]
+    },
+    {
+     "repo_id": "unsloth/gpt-oss-20b-GGUF",
+     "downloads": 555335,
+     "likes": 943,
+     "last_modified": "2025-12-19T01:39:27.000Z",
+     "sha": "d449b42d93e1c2c7bda5312f5c25c8fb91dfa9b4",
+     "files": [
+      {
+       "path": "gpt-oss-20b-Q3_K_S.gguf",
+       "file_name": "gpt-oss-20b-Q3_K_S.gguf",
+       "size": 11463894208,
+       "kind": "gguf",
+       "quant_label": "Q3_K_S",
+       "quant_raw": "Q3_K_S",
+       "sha256": "8deacd2c5ed46d1a62368c52e44abdb55e32a2aa0e5acea86d18d8258339f17d"
+      },
+      {
+       "path": "gpt-oss-20b-Q3_K_M.gguf",
+       "file_name": "gpt-oss-20b-Q3_K_M.gguf",
+       "size": 11506103488,
+       "kind": "gguf",
+       "quant_label": "Q3_K_M",
+       "quant_raw": "Q3_K_M",
+       "sha256": "bc02b57e05cfef36b1f6f4a952666a76b26838f8cf431412cb0cd19f41cf8040"
+      },
+      {
+       "path": "gpt-oss-20b-Q4_K_S.gguf",
+       "file_name": "gpt-oss-20b-Q4_K_S.gguf",
+       "size": 11618492608,
+       "kind": "gguf",
+       "quant_label": "Q4_K_S",
+       "quant_raw": "Q4_K_S",
+       "sha256": "3c5483e8749f4865f1aae2c36b796e7b8c43ec02c5a74d663a82a5fe916b2298"
+      },
+      {
+       "path": "gpt-oss-20b-Q4_K_M.gguf",
+       "file_name": "gpt-oss-20b-Q4_K_M.gguf",
+       "size": 11624759488,
+       "kind": "gguf",
+       "quant_label": "Q4_K_M",
+       "quant_raw": "Q4_K_M",
+       "sha256": "c27536640e410032865dc68781d80a08b98f8db5e93575919af8ccc0568aeb4f"
+      }
+     ]
+    },
+    {
+     "repo_id": "ggml-org/gpt-oss-120b-GGUF",
+     "downloads": 554262,
+     "likes": 87,
+     "last_modified": "2026-11-12T09:57:35.000Z",
+     "sha": "f59990363fbbb67f01bce03e5e7bf0929e3e320b",
+     "files": [
+      {
+       "path": "eagle3-gpt-oss-120b-Q8_0.gguf",
+       "file_name": "eagle3-gpt-oss-120b-Q8_0.gguf",
+       "size": 849103296,
+       "kind": "gguf",
+       "quant_label": "Q8_0",
+       "quant_raw": "Q8_0",
+       "sha256": "1f428ef9de7e761a34392253a6371b4a027595ccdafa18212b06d38a8db34b41"
+      },
+      {
+       "path": "gpt-oss-120b-MXFP4.gguf",
+       "file_name": "gpt-oss-120b-MXFP4.gguf",
+       "size": 63387346208,
+       "kind": "gguf",
+       "quant_label": "MXFP4",
+       "quant_raw": "MXFP4",
+       "sha256": "582bd40f6886200101f4c4ed9f25f3fe80cc14c86e9e2b37746cd8904a0c622d"
+      },
+      {
+       "path": "eagle3-gpt-oss-120b-BF16.gguf",
+       "file_name": "eagle3-gpt-oss-120b-BF16.gguf",
+       "size": 1586786496,
+       "kind": "gguf",
+       "quant_label": "BF16",
+       "quant_raw": "BF16",
+       "sha256": "422b35e76825b8a1c6e334b7ccb9cc213cf29e6e0e565d8aef2360fbf78b4074"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Llama",
+   "downloads": 1116040,
+   "models": [
+    {
+     "repo_id": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+     "downloads": 460025,
+     "likes": 443,
+     "last_modified": "2024-12-01T04:12:27.000Z",
+     "sha": "bf5b95e96dac0462e2a09145ec66cae9a3f12067",
+     "files": [
+      {
+       "path": "Meta-Llama-3.1-8B-Instruct-IQ3_XS.gguf",
+       "file_name": "Meta-Llama-3.1-8B-Instruct-IQ3_XS.gguf",
+       "size": 3518752160,
+       "kind": "gguf",
+       "quant_label": "IQ3_XS",
+       "quant_raw": "IQ3_XS",
+       "sha256": "c57b55244c1bb8e754c7d2d07bfb37cf3c65838d56d602269c33096adb5707b1"
+      },
+      {
+       "path": "Meta-Llama-3.1-8B-Instruct-IQ4_XS.gguf",
+       "file_name": "Meta-Llama-3.1-8B-Instruct-IQ4_XS.gguf",
+       "size": 4447667616,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "ca364e65589a519b537a2b4eff6b4f5f9c2c0ea0b62d6070c73c366087ba00a3"
+      },
+      {
+       "path": "Meta-Llama-3.1-8B-Instruct-IQ4_NL.gguf",
+       "file_name": "Meta-Llama-3.1-8B-Instruct-IQ4_NL.gguf",
+       "size": 4677993888,
+       "kind": "gguf",
+       "quant_label": "IQ4_NL",
+       "quant_raw": "IQ4_NL",
+       "sha256": "45040d3661c30312547cdea52549b25847cea77305a3fc911699ff676c006486"
+      },
+      {
+       "path": "Meta-Llama-3.1-8B-Instruct-IQ2_M.gguf",
+       "file_name": "Meta-Llama-3.1-8B-Instruct-IQ2_M.gguf",
+       "size": 2948285856,
+       "kind": "gguf",
+       "quant_label": "IQ2_M",
+       "quant_raw": "IQ2_M",
+       "sha256": "849856e1e7eff8ea7425a2a4cee50f3d547165194f50ea3112c9fc07cb08daad"
+      }
+     ]
+    },
+    {
+     "repo_id": "bartowski/Llama-3.2-1B-Instruct-GGUF",
+     "downloads": 308692,
+     "likes": 196,
+     "last_modified": "2024-10-08T14:00:29.000Z",
+     "sha": "067b946cf014b7c697f3654f621d577a3e3afd1c",
+     "files": [
+      {
+       "path": "Llama-3.2-1B-Instruct-IQ4_XS.gguf",
+       "file_name": "Llama-3.2-1B-Instruct-IQ4_XS.gguf",
+       "size": 743141504,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "69e85c871a13a99e4008c09916a957d170e4e5623a5b2e06be46408029a7afba"
+      },
+      {
+       "path": "Llama-3.2-1B-Instruct-IQ3_M.gguf",
+       "file_name": "Llama-3.2-1B-Instruct-IQ3_M.gguf",
+       "size": 657289344,
+       "kind": "gguf",
+       "quant_label": "IQ3_M",
+       "quant_raw": "IQ3_M",
+       "sha256": "c80cc062a721c267ec50fee83fe6b55d36fc7abe708392dbe22e16fbd42687e8"
+      },
+      {
+       "path": "Llama-3.2-1B-Instruct-Q3_K_L.gguf",
+       "file_name": "Llama-3.2-1B-Instruct-Q3_K_L.gguf",
+       "size": 732524672,
+       "kind": "gguf",
+       "quant_label": "Q3_K_L",
+       "quant_raw": "Q3_K_L",
+       "sha256": "4cc006968acfee52002f0d117d14cf2ed587e15c93a85c84fe8c053c5c47455d"
+      },
+      {
+       "path": "Llama-3.2-1B-Instruct-Q4_K_S.gguf",
+       "file_name": "Llama-3.2-1B-Instruct-Q4_K_S.gguf",
+       "size": 775647360,
+       "kind": "gguf",
+       "quant_label": "Q4_K_S",
+       "quant_raw": "Q4_K_S",
+       "sha256": "00f6255d497c05015cf8102ed73b93017a91072c21bfc98fef34b4f3c10850eb"
+      }
+     ]
+    },
+    {
+     "repo_id": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+     "downloads": 185000,
+     "likes": 269,
+     "last_modified": "2024-10-08T14:01:10.000Z",
+     "sha": "5ab33fa94d1d04e903623ae72c95d1696f09f9e8",
+     "files": [
+      {
+       "path": "Llama-3.2-3B-Instruct-IQ4_XS.gguf",
+       "file_name": "Llama-3.2-3B-Instruct-IQ4_XS.gguf",
+       "size": 1829110304,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "b932f6fd54e64a93f8ad831439adfa2a574315fe4fd98b76c850b24029ec4998"
+      },
+      {
+       "path": "Llama-3.2-3B-Instruct-IQ3_M.gguf",
+       "file_name": "Llama-3.2-3B-Instruct-IQ3_M.gguf",
+       "size": 1599668768,
+       "kind": "gguf",
+       "quant_label": "IQ3_M",
+       "quant_raw": "IQ3_M",
+       "sha256": "deac83b571f3982a12377181fdfd7780bf4ce8cbfbdcac179e4bf2ad47b1b228"
+      },
+      {
+       "path": "Llama-3.2-3B-Instruct-Q3_K_L.gguf",
+       "file_name": "Llama-3.2-3B-Instruct-Q3_K_L.gguf",
+       "size": 1815347744,
+       "kind": "gguf",
+       "quant_label": "Q3_K_L",
+       "quant_raw": "Q3_K_L",
+       "sha256": "38b11486260d779d1a81876f4c66ea2fd52e52f16d5a2044d992acf6532bfb07"
+      },
+      {
+       "path": "Llama-3.2-3B-Instruct-Q4_K_S.gguf",
+       "file_name": "Llama-3.2-3B-Instruct-Q4_K_S.gguf",
+       "size": 1928200736,
+       "kind": "gguf",
+       "quant_label": "Q4_K_S",
+       "quant_raw": "Q4_K_S",
+       "sha256": "bfb5db97e77e3927e18d971806e36d1886271d6c62e160d5bc78bcdbefb7197c"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Mistral",
+   "downloads": 542671,
+   "models": [
+    {
+     "repo_id": "ggml-org/models-moved",
+     "downloads": 542671,
+     "likes": 14,
+     "last_modified": "2025-10-28T10:43:38.000Z",
+     "sha": "499bc8821c6b12b4e53c5bffcb21ec206f212d81",
+     "files": [
+      {
+       "path": "mistral-7b-v0.2-iq3_s-imat.gguf",
+       "file_name": "mistral-7b-v0.2-iq3_s-imat.gguf",
+       "size": 3182393056,
+       "kind": "gguf",
+       "quant_label": "IQ3_S",
+       "quant_raw": "iq3_s",
+       "sha256": "b30bb276df8debca77c077b9d65b0b7fa0717740de6312e38840974cddd8813b"
+      },
+      {
+       "path": "phi-2/ggml-model-q4_0.gguf",
+       "file_name": "ggml-model-q4_0.gguf",
+       "size": 1602461536,
+       "kind": "gguf",
+       "quant_label": "Q4_0",
+       "quant_raw": "q4_0",
+       "sha256": "fd506d24a4bee6997a566b02b65715af5cadb433c6a3a47a74b467badc5727ca"
+      },
+      {
+       "path": "tinyllamas/stories15M-be.Q4_0.gguf",
+       "file_name": "stories15M-be.Q4_0.gguf",
+       "size": 19077344,
+       "kind": "gguf",
+       "quant_label": "Q4_0",
+       "quant_raw": "Q4_0",
+       "sha256": "9aec857937849d976f30397e97eb1cabb53eb9dcb1ce4611ba8247fb5f44c65d"
+      },
+      {
+       "path": "tinyllamas/stories15M-q4_0.gguf",
+       "file_name": "stories15M-q4_0.gguf",
+       "size": 19077344,
+       "kind": "gguf",
+       "quant_label": "Q4_0",
+       "quant_raw": "q4_0",
+       "sha256": "66967fbece6dbe97886593fdbb73589584927e29119ec31f08090732d1861739"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Kimi",
+   "downloads": 386719,
+   "models": [
+    {
+     "repo_id": "meshllm/Kimi-K3-UD-Q4_K_XL-layers",
+     "downloads": 211828,
+     "likes": 0,
+     "last_modified": "2026-09-12T07:46:18.000Z",
+     "sha": "79c7dbdd23a468e970195075b07a01a6bab605be",
+     "files": [
+      {
+       "path": "layers/layer-00010.gguf",
+       "file_name": "layer-00010.gguf",
+       "size": 16424071232,
+       "kind": "gguf",
+       "quant_label": "UNKNOWN",
+       "quant_raw": "",
+       "sha256": "5d455d21e015dbbc284298b4199c01a3fdbaaca41f8cd1967195e36c87b34513"
+      },
+      {
+       "path": "layers/layer-00012.gguf",
+       "file_name": "layer-00012.gguf",
+       "size": 16424071232,
+       "kind": "gguf",
+       "quant_label": "UNKNOWN",
+       "quant_raw": "",
+       "sha256": "703ef9769d0a3c31523e1dbda352d73ecd413e41d4db300d8ac27465c4d51d76"
+      },
+      {
+       "path": "layers/layer-00013.gguf",
+       "file_name": "layer-00013.gguf",
+       "size": 16424071232,
+       "kind": "gguf",
+       "quant_label": "UNKNOWN",
+       "quant_raw": "",
+       "sha256": "6aab9fb7df44a674e99579f5dfa56ef2bb9bc0d0072f08be05fb47b93e53f72e"
+      },
+      {
+       "path": "layers/layer-00014.gguf",
+       "file_name": "layer-00014.gguf",
+       "size": 16424071232,
+       "kind": "gguf",
+       "quant_label": "UNKNOWN",
+       "quant_raw": "",
+       "sha256": "57d3f2218e956b29c63a7b8299b7fe81021386861de251e212d63a8b66d15d36"
+      }
+     ]
+    },
+    {
+     "repo_id": "unsloth/Kimi-K3-GGUF",
+     "downloads": 174891,
+     "likes": 405,
+     "last_modified": "2026-08-07T02:12:13.000Z",
+     "sha": "a0836360ce58dfec088d966a97f2ddc8a606279b",
+     "files": [
+      {
+       "path": "UD-IQ2_XXS/Kimi-K3-UD-IQ2_XXS-00003-of-00016.gguf",
+       "file_name": "Kimi-K3-UD-IQ2_XXS-00003-of-00016.gguf",
+       "size": 49830236512,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "fbca4acfe2b71be32afdecf0dfc69897f7313576ed2a121c13a5657e3e55df6e"
+      },
+      {
+       "path": "UD-IQ2_XXS/Kimi-K3-UD-IQ2_XXS-00014-of-00016.gguf",
+       "file_name": "Kimi-K3-UD-IQ2_XXS-00014-of-00016.gguf",
+       "size": 49825796544,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "85e13f11af891d346d62699330c30c29d4c66ba08f7968381fc8437b26a549ac"
+      },
+      {
+       "path": "UD-IQ2_XXS/Kimi-K3-UD-IQ2_XXS-00010-of-00016.gguf",
+       "file_name": "Kimi-K3-UD-IQ2_XXS-00010-of-00016.gguf",
+       "size": 49514113632,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "ccd687050ce11e7527704dc6e91fdbe07d288760b59e3612b92b26633e4667b0"
+      },
+      {
+       "path": "UD-IQ2_XXS/Kimi-K3-UD-IQ2_XXS-00013-of-00016.gguf",
+       "file_name": "Kimi-K3-UD-IQ2_XXS-00013-of-00016.gguf",
+       "size": 49463557056,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "6c5caadd8153f03f18f18b5a14f86882e9a67a22b7669863ecb2454a6066ca42"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "Phi",
+   "downloads": 282627,
+   "models": [
+    {
+     "repo_id": "unsloth/Phi-4-mini-instruct-GGUF",
+     "downloads": 282627,
+     "likes": 174,
+     "last_modified": "2025-03-03T00:53:59.000Z",
+     "sha": "78eb92a46fc37e6b524df991ed9aca9bc6aa7b80",
+     "files": [
+      {
+       "path": "Phi-4-mini-instruct-Q3_K_M.gguf",
+       "file_name": "Phi-4-mini-instruct-Q3_K_M.gguf",
+       "size": 2117532640,
+       "kind": "gguf",
+       "quant_label": "Q3_K_M",
+       "quant_raw": "Q3_K_M",
+       "sha256": "8eb40b196ca664365bb0012eac556e9700345fcf68b41cfc35e8bf4a47687653"
+      },
+      {
+       "path": "Phi-4-mini-instruct-Q4_K_M.gguf",
+       "file_name": "Phi-4-mini-instruct-Q4_K_M.gguf",
+       "size": 2491874272,
+       "kind": "gguf",
+       "quant_label": "Q4_K_M",
+       "quant_raw": "Q4_K_M",
+       "sha256": "88c00229914083cd112853aab84ed51b87bdf6b9ce42f532d8c85c7c63b1730a"
+      },
+      {
+       "path": "Phi-4-mini-instruct-Q5_K_M.gguf",
+       "file_name": "Phi-4-mini-instruct-Q5_K_M.gguf",
+       "size": 2848127968,
+       "kind": "gguf",
+       "quant_label": "Q5_K_M",
+       "quant_raw": "Q5_K_M",
+       "sha256": "b5a981febb25f218762d52411f5a4af6aad8b3a203bb1004a576545350ad08e3"
+      },
+      {
+       "path": "Phi-4-mini-instruct-Q2_K.gguf",
+       "file_name": "Phi-4-mini-instruct-Q2_K.gguf",
+       "size": 1682635744,
+       "kind": "gguf",
+       "quant_label": "Q2_K",
+       "quant_raw": "Q2_K",
+       "sha256": "70763e15ae749fdd746a3f7b74a9701d0c556b687f026bacaa028bebfcbfdc11"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "SmolLM",
+   "downloads": 188456,
+   "models": [
+    {
+     "repo_id": "bartowski/SmolLM2-135M-Instruct-GGUF",
+     "downloads": 188456,
+     "likes": 25,
+     "last_modified": "2024-10-31T19:41:37.000Z",
+     "sha": "09816acd5d99df7be770d85ea30822623dab342c",
+     "files": [
+      {
+       "path": "SmolLM2-135M-Instruct-IQ3_XS.gguf",
+       "file_name": "SmolLM2-135M-Instruct-IQ3_XS.gguf",
+       "size": 88202080,
+       "kind": "gguf",
+       "quant_label": "IQ3_XS",
+       "quant_raw": "IQ3_XS",
+       "sha256": "dfb39501dd5f4b5e0bf0285e195ba044b5fd1b2b26eb12c166c116d5c867bbce"
+      },
+      {
+       "path": "SmolLM2-135M-Instruct-IQ4_XS.gguf",
+       "file_name": "SmolLM2-135M-Instruct-IQ4_XS.gguf",
+       "size": 90897760,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "d766661c2e39c3da78d8eddf15287af263dce1eedc1c9c8093ed8e54eb067dbc"
+      },
+      {
+       "path": "SmolLM2-135M-Instruct-IQ3_M.gguf",
+       "file_name": "SmolLM2-135M-Instruct-IQ3_M.gguf",
+       "size": 90213472,
+       "kind": "gguf",
+       "quant_label": "IQ3_M",
+       "quant_raw": "IQ3_M",
+       "sha256": "e8a0e942fe93529b7601a7620c8aa1bdc1bede40ff668ed9d6339686384392d7"
+      },
+      {
+       "path": "SmolLM2-135M-Instruct-Q3_K_S.gguf",
+       "file_name": "SmolLM2-135M-Instruct-Q3_K_S.gguf",
+       "size": 88202080,
+       "kind": "gguf",
+       "quant_label": "Q3_K_S",
+       "quant_raw": "Q3_K_S",
+       "sha256": "7add77b8d3736d6b2fd21dc96e69be026f19bde843e9988b43cef1315fc5eebe"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "name": "其他/未归类",
+   "downloads": 128401751,
+   "models": [
+    {
+     "repo_id": "unsloth/Inkling-2-Mini-GGUF",
+     "downloads": 7772912,
+     "likes": 2290,
+     "last_modified": "2026-11-23T16:29:50.000Z",
+     "sha": "8078d149286eec7193795413b9e0643da6d11fa1",
+     "files": [
+      {
+       "path": "Inkling-2-Mini-UD-IQ2_XXS.gguf",
+       "file_name": "Inkling-2-Mini-UD-IQ2_XXS.gguf",
+       "size": 8486237632,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "2f953a44281cf861b19ccfdb2ce65f7648e1e92bda4af3729893604fd907c544"
+      },
+      {
+       "path": "Inkling-2-Mini-UD-IQ3_XXS.gguf",
+       "file_name": "Inkling-2-Mini-UD-IQ3_XXS.gguf",
+       "size": 11663310784,
+       "kind": "gguf",
+       "quant_label": "IQ3_XXS",
+       "quant_raw": "IQ3_XXS",
+       "sha256": "fd9ccedae17c1bb89744612fbb46730b5275f2a342133d0419776bd1ae311657"
+      },
+      {
+       "path": "Inkling-2-Mini-UD-IQ4_XS.gguf",
+       "file_name": "Inkling-2-Mini-UD-IQ4_XS.gguf",
+       "size": 15733756512,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "374970bf6f151fc50da49419751c3e77b82e373a3b9445ded617bd386cd12163"
+      },
+      {
+       "path": "Inkling-2-Mini-UD-IQ1_S.gguf",
+       "file_name": "Inkling-2-Mini-UD-IQ1_S.gguf",
+       "size": 7764293056,
+       "kind": "gguf",
+       "quant_label": "IQ1_S",
+       "quant_raw": "IQ1_S",
+       "sha256": "17a7ff34acb0e1fe878309962458e0633172c7f93ffe3b1c4f5f6b317dc317db"
+      }
+     ]
+    },
+    {
+     "repo_id": "ornith-ai/Ornith-1.5-9B-GGUF",
+     "downloads": 4912084,
+     "likes": 3308,
+     "last_modified": "2026-08-24T02:45:24.000Z",
+     "sha": "abdd624b12ebf020b767fff532ff44fe552b28c3",
+     "files": [
+      {
+       "path": "Ornith-1.5-9B-Q4_K_M.gguf",
+       "file_name": "Ornith-1.5-9B-Q4_K_M.gguf",
+       "size": 5780090816,
+       "kind": "gguf",
+       "quant_label": "Q4_K_M",
+       "quant_raw": "Q4_K_M",
+       "sha256": "70c112196e0b7023803c9762752e46d29e612a92c83f995bc3ba1ceb07e8fab6"
+      },
+      {
+       "path": "Ornith-1.5-9B-Q5_K_M.gguf",
+       "file_name": "Ornith-1.5-9B-Q5_K_M.gguf",
+       "size": 6642544576,
+       "kind": "gguf",
+       "quant_label": "Q5_K_M",
+       "quant_raw": "Q5_K_M",
+       "sha256": "e4d9634a3b6546a5c00a8680568fe1125f6c98c704ee51ae52ba07650fb4247d"
+      },
+      {
+       "path": "Ornith-1.5-9B-Q6_K.gguf",
+       "file_name": "Ornith-1.5-9B-Q6_K.gguf",
+       "size": 7558901696,
+       "kind": "gguf",
+       "quant_label": "Q6_K",
+       "quant_raw": "Q6_K",
+       "sha256": "b6f76e74f86245b3caee014b797c10dca931c4dfdaabfb134eab655f81e4154a"
+      },
+      {
+       "path": "Ornith-1.5-9B-Q8_0.gguf",
+       "file_name": "Ornith-1.5-9B-Q8_0.gguf",
+       "size": 9786060384,
+       "kind": "gguf",
+       "quant_label": "Q8_0",
+       "quant_raw": "Q8_0",
+       "sha256": "22086870b009dbe9815ee752c48a82de930118a7c5ce5599590892ae03b8b010"
+      }
+     ]
+    },
+    {
+     "repo_id": "AtomicChat/Inkling-2-Mini-Uncensored-GGUF",
+     "downloads": 4184452,
+     "likes": 1366,
+     "last_modified": "2026-12-10T13:08:03.000Z",
+     "sha": "30af1f5812a3230151f1cf1be93938dc1cb71478",
+     "files": [
+      {
+       "path": "Inkling-2-Mini-Uncensored-AD-IQ2_XXS.gguf",
+       "file_name": "Inkling-2-Mini-Uncensored-AD-IQ2_XXS.gguf",
+       "size": 10508660320,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "338f397ace85771f7b85231d0a44c6f63619b7888c0e6f0537b9780d08c9e3ae"
+      },
+      {
+       "path": "experimental/2026-11-26/Inkling-2-Mini-Uncensored-AD-IQ2_XXS-Q2.gguf",
+       "file_name": "Inkling-2-Mini-Uncensored-AD-IQ2_XXS-Q2.gguf",
+       "size": 7983844960,
+       "kind": "gguf",
+       "quant_label": "IQ2_XXS",
+       "quant_raw": "IQ2_XXS",
+       "sha256": "3602e1e4e5226f3c3ca2b5bcf708a6bb06a63721389029c3f902ddf1a42762a2"
+      },
+      {
+       "path": "Inkling-2-Mini-Uncensored-AD-IQ3_XXS.gguf",
+       "file_name": "Inkling-2-Mini-Uncensored-AD-IQ3_XXS.gguf",
+       "size": 12659263456,
+       "kind": "gguf",
+       "quant_label": "IQ3_XXS",
+       "quant_raw": "IQ3_XXS",
+       "sha256": "0e7f25be9f26662e4c1dcaac39d513a93c42543603f8c7cd209f403dfd0a9b10"
+      },
+      {
+       "path": "Inkling-2-Mini-Uncensored-AD-IQ4_XS.gguf",
+       "file_name": "Inkling-2-Mini-Uncensored-AD-IQ4_XS.gguf",
+       "size": 15079901152,
+       "kind": "gguf",
+       "quant_label": "IQ4_XS",
+       "quant_raw": "IQ4_XS",
+       "sha256": "a502159b19bc58ad4b06ad4976676de5b16f1cbbe11c99640adf7816faafab06"
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
