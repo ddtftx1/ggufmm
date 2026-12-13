@@ -233,8 +233,25 @@ def _kill_tree(pid: int) -> None:
         time.sleep(0.35)
 
 
+def _sync_winsize(src_fd: int, dst_fd: int) -> None:
+    """把真实终端的尺寸给子进程 pty。
+
+    pty.fork() 出来的子 pty 默认是 0x0，llama-cli 的提示框和进度条
+    在 0 宽下会算错布局。直连时这个问题不存在，因为 llama 直接读的就是
+    真实终端。
+    """
+    import fcntl
+    import termios
+
+    try:
+        packed = fcntl.ioctl(src_fd, termios.TIOCGWINSZ, b"\x00" * 8)
+        fcntl.ioctl(dst_fd, termios.TIOCSWINSZ, packed)
+    except (OSError, ValueError):
+        pass
+
+
 def _inject_first_prompt(argv: list[str], first: str) -> int:
-    """用 pty 起 llama-cli，等它进入交互后把首句敲进去。
+    """用 pty 起 llama-cli，双向转发 IO，必要时把首句敲进去。
 
     为什么不用 -p：llama.cpp 的 help 写明
       "will not be interactive if first turn is predefined with --prompt"
@@ -242,14 +259,23 @@ def _inject_first_prompt(argv: list[str], first: str) -> int:
     模型会把你给的话当原始文本续写，输出模板标记而不是正常回答。
     所以必须真的往交互会话里输入一行，模板才会正常套用。
 
-    进程安全：这里用 pty.fork 而不是 subprocess，父进程负责转发 IO。
-    无论父进程怎么退出（Ctrl+C / 异常 / 被杀），finally 里都会
-    kill 掉子进程 —— 不能留下孤儿 llama 把手机拖死。
+    进程安全：pty.fork + 父进程守护。无论 Ctrl+C / 异常 / 被 kill，
+    finally 都会把子进程整棵进程树清掉 —— 不能留下孤儿 llama 把手机拖死。
+
+    终端模式：父进程必须把**真实终端切到 raw**，原因见下方注释。
     """
     import pty
     import select
     import signal
+    import termios
     import time
+    import tty
+
+    stdin_fd = sys.stdin.fileno()
+    try:
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    except (ValueError, OSError):
+        interactive = False
 
     pid, fd = pty.fork()
     if pid == 0:                                  # 子进程
@@ -264,9 +290,10 @@ def _inject_first_prompt(argv: list[str], first: str) -> int:
         finally:
             os._exit(127)
 
+    _sync_winsize(stdin_fd, fd)
+
     # 父进程：必须先接管 SIGTERM/SIGHUP，否则被 kill 时 Python 直接
     # 终止，下面的 finally 不会跑，子进程就留成孤儿了。
-    # 这是实测出来的：只写 finally 不够，必须先把信号变成异常。
     def _on_signal(signum, _frame):
         raise SystemExit(128 + signum)
 
@@ -277,60 +304,121 @@ def _inject_first_prompt(argv: list[str], first: str) -> int:
         except (ValueError, OSError):
             pass
 
-    # 父进程：双向转发。既要读子进程输出，也要把用户的键盘输入送进去，
-    # 否则进入注入模式后用户就再也打不了字、按 Ctrl+C 也没反应。
+    # ---- 把真实终端切成 raw ----
+    # 不切的话它还是 shell 的 canonical + echo 模式，会出两个问题：
+    #   1) 输入要按回车才交给我们，而 llama 在它自己的 pty 上也会回显一次
+    #      → 用户看到同一句话出现两遍（输入一遍 + 模型回显一遍）
+    #   2) 方向键的 ESC[D 被行规程当普通字符回显 → 屏幕上打出 ^[[D
+    # 切到 raw 后我们只搬字节：回显、行编辑、方向键全交给 llama 自己处理，
+    # 效果和「在终端里直接跑 llama-cli」一致。
+    old_tty = None
+    if interactive:
+        try:
+            old_tty = termios.tcgetattr(stdin_fd)
+            tty.setraw(stdin_fd)
+        except (termios.error, OSError):
+            old_tty = None
+
     sent = False
-    deadline = time.time() + 3600
     buf = b""
     rc = 0
-    stdin_fd = sys.stdin.fileno()
+    interrupt_at = 0.0
+    escalated = False
+    deadline = time.time() + 3600
+
     try:
         while time.time() < deadline:
+            # ---- Ctrl+C 宽限期：单按→SIGINT，超时→SIGTERM→SIGKILL ----
+            # 必须在每轮都检查，包括 select 超时（没有新输出）的情况。
+            # 之前放在 `if not r: continue` 之后是个 bug：用户按了 Ctrl+C
+            # 之后如果不继续敲键盘，select 会一直超时走 continue，
+            # 检查点永远到不了，表现就是"按了没反应"。
+            if interrupt_at and not escalated:
+                waited = time.time() - interrupt_at
+                if waited > 2.5:
+                    escalated = True
+                    rc = 130
+                    break
+                if waited > 0.8:
+                    try:
+                        os.killpg(os.getpgid(pid), signal.SIGTERM)
+                    except (ProcessLookupError, OSError):
+                        pass
+
             watch = [fd]
-            if sys.stdin.isatty():
+            if interactive:
                 watch.append(stdin_fd)
-            r, _, _ = select.select(watch, [], [], 0.5)
+            try:
+                r, _, _ = select.select(watch, [], [], 0.2)
+            except OSError:
+                break
+
             if not r:
                 wpid, status = os.waitpid(pid, os.WNOHANG)
                 if wpid == pid:
-                    rc = os.waitstatus_to_exitcode(status) if hasattr(
-                        os, "waitstatus_to_exitcode") else 0
+                    rc = (os.waitstatus_to_exitcode(status)
+                          if hasattr(os, "waitstatus_to_exitcode") else 0)
                     pid = 0
                     break
                 continue
 
-            # ---- 子进程输出 → 终端 ----
+            # ---- 子进程输出 → 真实终端 ----
             if fd in r:
                 try:
-                    chunk = os.read(fd, 4096)
+                    chunk = os.read(fd, 65536)
                 except OSError:
                     break
                 if not chunk:
                     break
                 buf += chunk
-                sys.stdout.buffer.write(chunk)
-                sys.stdout.buffer.flush()
+                try:
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
+                except (BrokenPipeError, OSError):
+                    break
 
                 # 首次出现 "> " 提示符即注入；只做一次。
                 # first 为空时不注入，纯守护模式（用户自己打字）。
                 if (not sent and first
                         and (b"\n> " in buf or buf.endswith(b"> "))):
                     time.sleep(0.15)
-                    os.write(fd, (first.replace("\n", " ") + "\n").encode())
+                    try:
+                        os.write(fd, (first.replace("\n", " ") + "\n").encode())
+                    except OSError:
+                        pass
                     sent = True
+                elif len(buf) > 65536:
                     buf = b""
 
-            # ---- 用户键盘 → 子进程（Ctrl+C 直接当退出信号）----
-            if sys.stdin.isatty() and stdin_fd in r:
+            # ---- 用户键盘 → 子进程 pty（原样字节）----
+            if interactive and stdin_fd in r:
                 try:
-                    data = os.read(stdin_fd, 1024)
+                    data = os.read(stdin_fd, 4096)
                 except OSError:
                     data = b""
                 if not data:
                     continue
-                if b"\x03" in data:            # Ctrl+C
-                    rc = 130
-                    break
+
+                # Ctrl+C：raw 模式关掉了 ISIG，\x03 不再是中断信号，
+                # 子进程那边同样 raw 也不解释它，所以要父进程手动发。
+                # 单按 → SIGINT（给 llama 自己收尾的机会）；
+                # 宽限期内再按 → 直接认输退出，finally 的 _kill_tree 强杀。
+                if b"\x03" in data:
+                    data = data.replace(b"\x03", b"", 1)
+                    if interrupt_at:
+                        rc = 130
+                        break
+                    interrupt_at = time.time()
+                    try:
+                        os.killpg(os.getpgid(pid), signal.SIGINT)
+                    except (ProcessLookupError, OSError):
+                        try:
+                            os.kill(pid, signal.SIGINT)
+                        except OSError:
+                            pass
+                    if not data:
+                        continue
+
                 try:
                     os.write(fd, data)
                 except OSError:
@@ -340,6 +428,13 @@ def _inject_first_prompt(argv: list[str], first: str) -> int:
     except SystemExit as exc:
         rc = int(exc.code or 0)
     finally:
+        # 先还原终端属性，再清进程 —— 否则报错信息会在 raw 模式下
+        # 挤成一行（没有 CR），用户看不懂。
+        if old_tty is not None:
+            try:
+                termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_tty)
+            except (termios.error, OSError):
+                pass
         # 恢复原来的信号处理器，别污染调用方
         for sig, old in old_handlers.items():
             try:
@@ -361,7 +456,6 @@ def _inject_first_prompt(argv: list[str], first: str) -> int:
         except OSError:
             pass
     return rc
-
 
 def build_args(bin_dir: Path, model: Path, conf: ModelConf,
                server: bool = False, port: int = 8080) -> tuple[list[str], str]:
