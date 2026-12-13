@@ -35,6 +35,9 @@ from .layout import index_for
 from .library import LocalLibrary
 from .query import Filter, list_families, list_models, model_quants
 from .quant_desc import short_desc
+from .taxonomy import (arch_desc, arch_label, arch_text, arch_warning,
+                       capability_desc, capability_label, capability_mark,
+                       openness_desc, openness_label, openness_mark)
 from .tui_draw import (bar, breadcrumb, human_size, human_speed, pad, spinner,
                        text_width, truncate, two_col)
 
@@ -60,6 +63,8 @@ HELP_TEXT = [
     ("", ""),
     ("操作", ""),
     ("  /", "搜索（当前层过滤，Esc 取消）"),
+    ("  f", "按能力/架构/开源度筛选（循环切换维度）"),
+    ("  F", "清除全部分类筛选"),
     ("  Space", "标记/取消标记（文件层多选）"),
     ("  a", "标记当前列表全部（文件层）"),
     ("  c", "清空标记"),
@@ -117,6 +122,15 @@ class App:
         self.filter = Filter()
         self.searching = False
         self.search_buf = ""
+        #: 分类筛选菜单（按 f 打开）
+        self.picking = False
+        self.pick_kind = ""       # "capability" | "arch" | "openness"
+        self.pick_rows: list[tuple[str, str, str]] = []   # (key, 标签, 说明)
+        self.pick_cursor = 0
+        #: 菜单刚关闭时要丢弃的后续字节数。
+        #: 方向键被终端拆成 ESC + '[' + 'B' 时，Esc 会先关掉菜单，
+        #: 剩下的 '[' 'B' 若继续透传，就会在主界面里触发别的动作。
+        self.swallow = 0
 
         self.rows: list[Row] = []
         self.cursor = 0
@@ -164,7 +178,14 @@ class App:
             for fam in list_families(cat, self.filter):
                 right = (f"{len(fam.models)} 模型  "
                          f"{fam.file_count} 文件  {human_size(fam.total_size)}")
-                rows.append(Row(fam.name, right, fam))
+                # 这个家族里出现了哪些能力类型（去重，最多 3 个标记）
+                tags: list[str] = []
+                for m in fam.models:
+                    mk = capability_mark(m.capability)
+                    if mk not in tags:
+                        tags.append(mk)
+                label = fam.name + ("  " + "".join(tags[:3]) if tags else "")
+                rows.append(Row(label, right, fam))
 
         elif self.level == LEVEL_MODELS:
             for fam, m in list_models(cat, self.filter):
@@ -172,7 +193,15 @@ class App:
                     continue
                 right = (f"{len(m.files)} 文件  "
                          f"{len(m.quant_labels())} 量化  {human_size(m.total_size())}")
-                rows.append(Row(m.repo_id, right, m))
+                # 能力标记 + 架构 + 开源度：窄屏也能一眼看出这模型干什么的
+                prefix = f"[{capability_mark(m.capability)}] "
+                at = arch_text(m.arch)
+                if at:
+                    prefix += f"{at} "
+                om = openness_mark(m.openness)
+                if om:
+                    prefix += f"{om} "
+                rows.append(Row(f"{prefix}{m.repo_id}", right, m))
 
         elif self.level == LEVEL_QUANTS:
             for label, files in model_quants(cat, self.repo, self.filter):
@@ -241,13 +270,14 @@ class App:
         row = self.rows[self.cursor]
 
         if self.level == LEVEL_FAMILIES:
-            self.family = row.label
+            # label 现在带能力标记，真正的家族名从 payload 取
+            self.family = getattr(row.payload, "name", row.label)
             self.level = LEVEL_MODELS
             self.cursor = 0
             self.rebuild()
 
         elif self.level == LEVEL_MODELS:
-            self.repo = row.label
+            self.repo = getattr(row.payload, "repo_id", row.label)
             self.level = LEVEL_QUANTS
             self.cursor = 0
             self.rebuild()
@@ -448,14 +478,64 @@ class App:
         self.library.invalidate()
         self.status = f"已删除 {removed} 个残留文件（约 {human_size(freed)}）"
 
+    # ------------------------------------------------------ 分类筛选
+    def open_picker(self, kind: str) -> None:
+        """打开分类筛选菜单。kind = capability / arch / openness。"""
+        from .query import (arch_counts, capability_counts, openness_counts)
+        cat = self.catalog
+        rows: list[tuple[str, str, str]] = []
+        if kind == "capability":
+            for key, count, _dl in capability_counts(cat):
+                rows.append((key, capability_label(key),
+                             f"{capability_desc(key)}  ({count})"))
+        elif kind == "arch":
+            for key, count in sorted(arch_counts(cat), key=lambda r: -r[1]):
+                rows.append((key, arch_label(key), f"{arch_desc(key)}  ({count})"))
+        elif kind == "openness":
+            for key, count in sorted(openness_counts(cat), key=lambda r: -r[1]):
+                rows.append((key, openness_label(key), f"{openness_desc(key)}  ({count})"))
+        if not rows:
+            self.status = "该分类维度没有数据（catalog 旧版缺少该字段）"
+            return
+        # 首项永远是「全部」
+        rows.insert(0, ("", "全部", "清除该维度筛选"))
+        self.picking = True
+        self.pick_kind = kind
+        self.pick_rows = rows
+        self.pick_cursor = 0
+
+    def apply_pick(self) -> None:
+        """确认菜单选择，写进 filter。"""
+        if not self.pick_rows:
+            self.picking = False
+            return
+        key = self.pick_rows[self.pick_cursor][0]
+        if self.pick_kind == "capability":
+            self.filter.capability = key
+        elif self.pick_kind == "arch":
+            self.filter.arch = key
+        elif self.pick_kind == "openness":
+            self.filter.openness = key
+        self.picking = False
+        self.swallow = 1
+        self.cursor = 0
+        self.rebuild()
+        if key:
+            self.status = f"已按 {self.pick_kind} = {key} 筛选 → {len(self.rows)} 项"
+        else:
+            self.status = f"已清除 {self.pick_kind} 筛选 → {len(self.rows)} 项"
+
     # ---------------------------------------------------------- 搜索
     def apply_search(self) -> None:
         kw = self.search_buf.strip()
+        # 保留已有的分类条件，只改 keyword——否则一搜索就把能力筛选丢了
+        keep = dict(capability=self.filter.capability, arch=self.filter.arch,
+                    openness=self.filter.openness)
         if self.level == LEVEL_FAMILIES:
-            self.filter = Filter(keyword="")
+            self.filter = Filter(keyword="", **keep)
             # 家族层不用 keyword，改用本身名字过滤：直接过滤 rows
         else:
-            self.filter = Filter(keyword=kw)
+            self.filter = Filter(keyword=kw, **keep)
         self.rebuild()
         if self.level == LEVEL_FAMILIES and kw:
             self.rows = [r for r in self.rows if kw.lower() in r.label.lower()]
@@ -492,6 +572,14 @@ def draw(stdscr: curses.window, app: App) -> None:
 
     if app.confirm_purge:
         _draw_confirm_purge(stdscr, h, w, app)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
+    if getattr(app, "picking", False):
+        _draw_picker(stdscr, h, w, app)
         try:
             stdscr.refresh()
         except curses.error:
@@ -572,7 +660,17 @@ def _key_hint(app: App) -> str:
         return " 下载中…  Esc 中断下载  （中断后可选择删除残留）"
     if app.level == LEVEL_FILES:
         return " Enter下载 ←返回 Space标记 a全选 d下载 /搜索 ?帮助 q退出"
-    return " Enter进入 ←返回 ↑↓移动 /搜索 d下载 r刷新 ?帮助 q退出"
+    tail = " f筛选 /搜索 d下载 ?帮助 q退出"
+    if app.filter.capability or app.filter.arch or app.filter.openness:
+        bits = []
+        if app.filter.capability:
+            bits.append(capability_label(app.filter.capability))
+        if app.filter.arch:
+            bits.append(arch_label(app.filter.arch))
+        if app.filter.openness:
+            bits.append(openness_label(app.filter.openness))
+        return f" 筛选中[{'/'.join(bits)}] F清除" + tail
+    return " Enter进入 ←返回 ↑↓移动" + tail
 
 
 def _draw_rows(stdscr: curses.window, top: int, body_h: int, w: int, app: App) -> None:
@@ -682,6 +780,35 @@ def _draw_confirm_purge(stdscr: curses.window, h: int, w: int, app: App) -> None
          curses.A_REVERSE)
 
 
+def _draw_picker(stdscr: curses.window, h: int, w: int, app: App) -> None:
+    """分类筛选菜单。"""
+    usable = w - 1
+    titles = {"capability": "按能力类型筛选", "arch": "按推理架构筛选",
+              "openness": "按开源透明度筛选"}
+    _add(stdscr, 0, 0, pad(titles.get(app.pick_kind, "筛选"), usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+
+    body_h = max(1, h - 3)
+    start = 0
+    cur = getattr(app, "pick_cursor", 0)
+    if cur >= body_h:
+        start = cur - body_h + 1
+
+    for i in range(body_h):
+        idx = start + i
+        if idx >= len(app.pick_rows):
+            break
+        key, label, desc = app.pick_rows[idx]
+        mark = "» " if idx == cur else "  "
+        avail = max(6, usable - 2 - text_width(label) - 2)
+        line = f"{mark}{label}  " + truncate(desc, avail)
+        attr = curses.A_REVERSE if idx == cur else 0
+        _add(stdscr, 2 + i, 0, pad(line, usable), usable, attr)
+
+    _add(stdscr, h - 1, 0, pad(" ↑↓选择  Enter确定  Esc取消", usable), usable,
+         curses.A_REVERSE)
+
+
 def _draw_help(stdscr: curses.window, h: int, w: int) -> None:
     usable = w - 1
     _add(stdscr, 0, 0, pad("帮助", usable), usable,
@@ -715,8 +842,22 @@ def _draw_too_small(stdscr: curses.window, h: int, w: int) -> None:
 
 
 # ------------------------------------------------------------------ 事件循环
+#: 方向键序列 ESC [ A/B/C/D 与 ESC [ n ~ 的尾字节。
+#: 菜单关闭时若紧跟这些字节，说明原本是方向键，必须丢弃。
+_ESC_TAIL_BYTES = frozenset(
+    [ord(c) for c in "[ABCD~0123456789"]
+)
+
+
 def _handle_key(app: App, ch: int) -> bool:
     """返回 False 表示退出。下载中的取消逻辑优先级最高。"""
+    # ---- 菜单刚关闭：丢弃方向键残尾 ----
+    # 只丢「ESC 序列剩余的字节」，不能无差别吞键——
+    # 否则用户按 Esc 关菜单后立刻按 f，f 会被白白吃掉。
+    if app.swallow > 0 and ch in _ESC_TAIL_BYTES:
+        app.swallow -= 1
+        return True
+    app.swallow = 0        # 来了实义键：立刻结束抑制
     # ---- 残留清理确认态 ----
     if app.confirm_purge:
         if ch in (ord("y"), ord("Y")):
@@ -724,6 +865,21 @@ def _handle_key(app: App, ch: int) -> bool:
         elif ch in (ord("n"), ord("N"), 27):
             app.do_purge(False)
         # 其他键忽略，避免误触
+        return True
+
+    # ---- 分类筛选菜单 ----
+    if getattr(app, "picking", False):
+        if ch in (curses.KEY_UP, ord("k")):
+            app.pick_cursor = max(0, app.pick_cursor - 1)
+        elif ch in (curses.KEY_DOWN, ord("j")):
+            app.pick_cursor = min(len(app.pick_rows) - 1, app.pick_cursor + 1)
+        elif ch in (10, 13, curses.KEY_ENTER):
+            app.apply_pick()
+        elif ch in (27, ord("q"), ord("Q")):
+            app.picking = False
+            app.status = "已取消筛选"
+            # Esc 很可能是方向键序列的首字节，丢弃紧随其后的 '[' 'X'
+            app.swallow = 2
         return True
 
     # ---- 下载进行中：Esc/q 都用于取消 ----
@@ -741,6 +897,7 @@ def _handle_key(app: App, ch: int) -> bool:
 
     if app.show_help:
         app.show_help = False
+        app.swallow = 1
         return True
 
     if app.searching:
@@ -769,6 +926,25 @@ def _handle_key(app: App, ch: int) -> bool:
             return True
         if not app.back():
             return False
+        return True
+
+    if ch in (ord("f"),):
+        # f 循环：能力 → 架构 → 开源度
+        order = ["capability", "arch", "openness"]
+        nxt = order[0]
+        if app.pick_kind in order:
+            nxt = order[(order.index(app.pick_kind) + 1) % len(order)]
+        app.open_picker(nxt)
+        return True
+
+    if ch in (ord("F"),):
+        # Shift+F：一次清掉所有分类条件
+        app.filter.capability = ""
+        app.filter.arch = ""
+        app.filter.openness = ""
+        app.cursor = 0
+        app.rebuild()
+        app.status = f"已清除全部分类筛选 → {len(app.rows)} 项"
         return True
 
     if ch in (ord("Q"),):

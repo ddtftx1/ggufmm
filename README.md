@@ -103,6 +103,21 @@ ggufmm list --repo unsloth/Qwen4-35B-A3B-GGUF
 # 全站某量化的所有文件
 ggufmm list --quant Q4_K_M --files
 
+# 三重分类概览（能力 / 架构 / 开源度）
+ggufmm list --taxonomy
+
+# 按能力筛：只要识图模型
+ggufmm list --capability vision-chat --gguf-only --models
+
+# 按架构筛：只要 MoE
+ggufmm list --arch moe --gguf-only --models
+
+# 按开源度筛
+ggufmm list --openness open-weights --gguf-only --models
+
+# 组合：完全开源 + 语音识别
+ggufmm list --capability asr --openness fully-open --gguf-only --models
+
 # 下载：精确文件
 ggufmm get --repo owner/name --file Q4_K_M/xxx.gguf --yes
 
@@ -134,6 +149,37 @@ ggufmm config --example
 | `--models`，或 `--family` / `--quant` / `--grep` | 模型 |
 | `--files` | 文件明细（含 sha256） |
 | `--repo <owner/name>` | 该仓库的量化分组 |
+| `--taxonomy` | 三个分类维度的分布概览 |
+
+### 三重分类
+
+上游 catalog 把模型分成三个互相独立的维度，可以任意组合筛选。
+
+| 维度 | 参数 | 取值 |
+|------|------|------|
+| 能力类型 | `--capability` / `--cap` | `chat` `vision-chat` `image-gen` `video-gen` `asr` `tts` `audio-chat` `embedding` `any-to-any` `other` |
+| 推理架构 | `--arch` | `transformer` `moe` `mamba` `hybrid-mamba` `rwkv` `linear-attention` |
+| 开源透明度 | `--openness` | `fully-open` `open-weights` `unknown` |
+
+模型列表里会带标记，一眼看出这是什么模型：
+
+```
+标记  仓库                                                      下载  文件  量化      体积
+--------------------------------------------------------------------------------
+[V] MoE ☆  unsloth/Qwen4-35B-A3B-GGUF                          251451    57    27  849.1GiB
+[A] ☆      handy-computer/whisper-medium-gguf                  163214     6     6    6.7GiB
+[I] ☆      unsloth/Qwen-Image-2.1-Turbo-GGUF                    52000    12    12   60.4GiB
+```
+
+能力标记：`C`对话 `V`识图 `I`生图 `D`生视频 `A`语音识别 `T`语音合成
+`U`音频对话 `E`向量检索 `X`全模态 `?`其他。
+开源度标记：`★`完全开源 `☆`开放权重（`unknown` 不显示标记）。
+
+**注意 `unknown` 不等于闭源**，只是 catalog 作者没有人工核实。同理 `other`
+不等于垃圾，只是元数据缺失、名字也看不出能力。
+
+架构里出现 `mamba` / `rwkv` 等非 Transformer 值时，CLI 会提示
+「llama.cpp 需逐模型适配」——因为上游是逐个模型适配的，不是通用能力。
 
 ---
 
@@ -225,6 +271,9 @@ ggufmm            # 或 ggufmm tui
 ```
 
 ### 按键
+
+> `f` 打开分类筛选，连按会在 **能力 → 架构 → 开源度** 之间循环；
+> `F` 一次清空所有分类条件。
 
 | 键 | 作用 |
 |----|------|

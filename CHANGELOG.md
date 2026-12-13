@@ -2,6 +2,115 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.0] — 2026-12-13
+
+**跟进 catalog 三重分类**：上游 `gguf-catalog` 新增了模型能力 / 推理架构 / 开源透明度
+三个维度，本版把这套分类接进 CLI 与 TUI。数据仍来自 `catalog.json`，没有新增任何爬取行为。
+
+### 为什么是 0.3.0 而不是 0.2.4
+
+不是修 bug，是数据契约扩展：`CatalogModel` 新增 5 个字段，`Filter` 新增 3 个维度，
+TUI 多了一套筛选菜单。按语义化版本这属于 minor。
+
+### 新增字段
+
+| 位置 | 字段 | 说明 |
+|---|---|---|
+| `CatalogModel` | `capability` | 能力类型，**对应 catalog 的 `kind`** |
+| `CatalogModel` | `arch` | 推理架构数组 → tuple |
+| `CatalogModel` | `openness` | 开源透明度 |
+| `CatalogModel` | `pipeline_tag` | HF 官方标签 |
+| `CatalogModel` | `series` | 家族元信息（仅白名单命中时有） |
+| `Catalog` | `endpoint` | 镜像基址，拼下载 URL 用 |
+| `Catalog` | `taxonomy_index` | 作者算好的分类索引 |
+
+### 命名冲突的处理
+
+`file["kind"]` 是文件类型（`gguf`/`raw`/`other`），`model["kind"]` 是能力类型
+（`chat`/`vision-chat`/…）。**同名但语义无关**。
+
+本版把模型层字段命名为 `capability`，`Filter.kind` 保持指文件类型不变，
+从而不破坏任何既有调用方。`taxonomy.py` 里所有函数名都带 `capability` 前缀。
+
+### 新增 `taxonomy.py`
+
+只做查表：键 → 中文名 + 一句话说明 + 排序权重。**不推断**某个模型属于哪一类——
+那是 catalog 生成器的职责。查不到的键原样显示，绝不编造。
+
+能力类型：对话 / 识图 / 生图 / 生视频 / 语音识别 / 语音合成 / 音频对话 /
+向量检索 / 全模态 / 其他。
+
+### 两层过滤分离
+
+这是本版最容易写错的地方：
+
+- **文件层**条件（`quant` / `kind` / `gguf_only`）→ 落到单个文件
+- **模型层**条件（`capability` / `arch` / `openness`）→ 落到整个模型
+
+如果让模型层条件参与「文件是否命中」的判定，选一个能力类型会把该模型的
+所有文件筛空。`Filter.has_file_condition()` / `has_model_condition()` 把两者分开。
+
+### CLI
+
+```bash
+ggufmm list --taxonomy                                   # 三个维度的分布概览
+ggufmm list --capability vision-chat --gguf-only --models
+ggufmm list --arch moe --gguf-only --models
+ggufmm list --openness open-weights --gguf-only --models
+```
+
+单仓库视图新增一行分类摘要：
+
+```
+  能力 识图（看图问答、OCR）  ·  架构 MoE  ·  开源度 开放权重
+```
+
+### TUI
+
+- 家族行尾追加能力标记（如 `Qwen VCA`，最多 3 个）
+- 模型行前缀：`[能力] 架构 开源mark`，如 `[V] MoE ☆ unsloth/Qwen4-35B-A3B-GGUF`
+- `f` 打开分类筛选菜单，连按在 **能力 → 架构 → 开源度** 之间循环
+- `F` 一次清空所有分类条件
+- 底部提示显示当前筛选：`筛选中[生图] F清除`
+
+标记对照：`C`对话 `V`识图 `I`生图 `D`生视频 `A`语音识别 `T`语音合成
+`U`音频对话 `E`向量检索 `X`全模态 `?`其他；`★`完全开源 `☆`开放权重。
+
+### 兼容性
+
+- **旧 catalog 照常能用**：没有 `taxonomy_index` 时统计回落到遍历；没有
+  `kind`/`arch`/`openness` 时字段取兜底值 `other` / `()` / `unknown`。
+- **schema 检查放宽**：从「必须等于 1」改成「不得高于 1」。上游只会加字段，
+  升个版本号不该让所有老客户端集体罢工。
+
+### 顺带修掉的两个真 bug
+
+1. **TUI 崩溃（NameError）**：`open_picker` 里用了 `arch_label` / `arch_desc` /
+   `openness_desc`，但只 import 了 `arch_text`。按 `f` 进到架构维度就崩。
+   这类「只在某个分支触发」的缺失靠单一路径测试查不出来，所以
+   `test_taxonomy.py` 的 E 段专门把**三个维度**的菜单全打开一遍。
+2. **菜单关闭后按键透传**：菜单里按 Esc 关闭后，紧跟着的方向键残尾（`[B` 等）
+   会继续被主界面消费，可能触发「返回上一层」甚至退出 TUI。修法是关菜单时
+   设一个抑制窗口，但**只吞方向键序列的尾字节**，不能无差别吞键——否则
+   用户按 Esc 后立刻按 `f`，`f` 会被白白吃掉。
+
+### 测试
+
+新增 `tests/test_taxonomy.py` 66 项。全套 **285 项**：
+
+| 文件 | 项数 | 覆盖 |
+|---|---|---|
+| test_pure | 60 | 数据模型 / 查询 / 导航 / 路径安全 / 校验 / 三级兜底 |
+| test_e2e_local | 28 | 本地 HTTP：断流续传 / 校验失败 / 磁盘预检 |
+| test_tui | 40 | 状态机 + 4 尺寸真 curses |
+| test_library | 27 | 已下载检测 + 描述长度 |
+| test_cancel | 38 | 取消 / 清理 / 续传 |
+| test_layout | 26 | 平铺 / 消歧 / 临时路径 |
+| test_taxonomy | 66 | 三重分类 / 菜单三维度 / 旧 catalog 兼容 |
+
+CI 新增一条红线：`taxonomy.py` 与 `query.py` 里不得出现按 `pipeline_tag`
+或 `repo_id` 自行推断分类的代码。
+
 ## [0.2.3] — 2026-12-13
 
 **落盘布局改为平铺**：下载完的文件直接躺在 `model_dir` 里，不再套 `owner__repo` 子目录。

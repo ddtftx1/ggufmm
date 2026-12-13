@@ -61,6 +61,8 @@ jobs:
 
       - name: 平铺布局测试
         run: python tests/test_layout.py
+      - name: 三重分类测试
+        run: python tests/test_taxonomy.py
 
       - name: 离线 smoke test
         run: |
@@ -99,4 +101,11 @@ jobs:
             fi
           done
 
+          echo "检查：分类必须查表，不得自行推断"
+          if grep -nE 'pipeline_tag.*==|repo_id.*(image|vision|asr)' ggufmm/taxonomy.py ggufmm/query.py >/dev/null 2>&1; then
+            echo "::error::taxonomy/query 出现自行推断分类的痕迹（应只用 catalog 的字段）"
+            exit 1
+          fi
+          echo "检查：未定义引用（import 缺失 / 拼写错误）"
+          python3 scripts/check_names.py
           echo "全部通过"

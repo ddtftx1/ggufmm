@@ -52,6 +52,12 @@ _QUANT_ORDER = [
 _QUANT_RANK = {q: i for i, q in enumerate(_QUANT_ORDER)}
 UNKNOWN_QUANT = "UNKNOWN"
 
+#: 能力类型缺失时的兜底值。catalog 未提供 kind 的旧数据一律归到这里，
+#: 与 catalog 自己的 `other` 区分开——`other` 是「判定过但归不进」，这是「没这个字段」。
+CAP_UNKNOWN = "other"
+#: 开源透明度缺失时的兜底值
+OPEN_UNKNOWN = "unknown"
+
 
 def quant_sort_key(label: str) -> tuple[int, str]:
     """已知量化按固定顺序，未知排在最后并按字母。"""
@@ -95,6 +101,18 @@ class CatalogModel:
     last_modified: str
     sha: str
     files: tuple[CatalogFile, ...]
+    # ---- 三重分类（catalog schema v2 新增）----
+    #: 能力类型 chat / vision-chat / image-gen / ... ；字段名沿用 catalog 的 "kind"
+    #: 注意与 CatalogFile.kind（gguf/raw）语义不同，故此处用 capability 命名
+    capability: str = CAP_UNKNOWN
+    #: 推理架构，可多值，如 ("moe",) 或 ("transformer", "moe")
+    arch: tuple[str, ...] = ()
+    #: 开源透明度 fully-open / open-weights / unknown
+    openness: str = OPEN_UNKNOWN
+    #: HF 官方能力标签，可能为空
+    pipeline_tag: str = ""
+    #: 家族元信息，仅命中白名单时存在
+    series: dict[str, Any] = field(default_factory=dict)
 
     @property
     def repo_name(self) -> str:
@@ -128,6 +146,11 @@ class CatalogModel:
             last_modified=str(raw.get("last_modified") or ""),
             sha=str(raw.get("sha") or ""),
             files=files,
+            capability=str(raw.get("kind") or CAP_UNKNOWN),
+            arch=tuple(str(a) for a in (raw.get("arch") or ()) if a),
+            openness=str(raw.get("openness") or OPEN_UNKNOWN),
+            pipeline_tag=str(raw.get("pipeline_tag") or ""),
+            series=dict(raw.get("series") or {}),
         )
 
 
@@ -171,6 +194,12 @@ class Catalog:
     source: str = ""
     stats: dict[str, Any] = field(default_factory=dict)
     origin: str = "cache"
+    #: 上游镜像基址。拼下载链接必须用 {endpoint}/{repo_id}/resolve/main/{path}
+    endpoint: str = ""
+    #: 三重分类索引，作者已算好，客户端直接读、不必自己遍历。
+    #: 结构：{"kinds": {...}, "architectures": {...}, "openness": {...}}
+    #: 旧版 catalog 没有这个字段，此时为空 dict，查询层会回落到遍历。
+    taxonomy_index: dict[str, Any] = field(default_factory=dict)
 
     # ---------- 查询 ----------
     def iter_models(self) -> Iterator[tuple[CatalogFamily, CatalogModel]]:
@@ -229,9 +258,12 @@ class Catalog:
             raise ValueError("catalog 顶层不是 JSON 对象")
 
         schema = raw.get("schema")
-        if schema is not None and int(schema) != SCHEMA_VERSION:
+        # 向后兼容：上游 schema 只会增加字段，不会改已有字段语义。
+        # 因此等于或低于已知版本都按同一套逻辑解析，只有更高版本才拒绝——
+        # 免得作者升个版本号就让所有老客户端集体罢工。
+        if schema is not None and int(schema) > SCHEMA_VERSION:
             raise ValueError(
-                f"catalog schema 版本不支持：{schema}（本程序支持 {SCHEMA_VERSION}）"
+                f"catalog schema 版本过新：{schema}（本程序支持到 {SCHEMA_VERSION}）"
             )
 
         raw_families = raw.get("families")
@@ -244,4 +276,6 @@ class Catalog:
             source=str(raw.get("source") or ""),
             stats=dict(raw.get("stats") or {}),
             origin=origin,
+            endpoint=str(raw.get("endpoint") or ""),
+            taxonomy_index=dict(raw.get("taxonomy_index") or {}),
         )

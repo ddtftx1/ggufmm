@@ -25,6 +25,10 @@ from .layout import index_for
 from .library import LocalLibrary
 from .logs import get_logger, setup_logging
 from .quant_desc import short_desc
+from .taxonomy import (arch_label, arch_text, arch_warning, capability_desc,
+                       capability_label, capability_mark, openness_desc,
+                       openness_label, openness_mark, CAPABILITY_ORDER)
+from .query import (arch_counts, capability_counts, openness_counts)
 from .tui_draw import pad as _pad, text_width as _w
 from .models import KIND_GGUF, CatalogFile
 from .net import human_size
@@ -60,6 +64,9 @@ def _filter_from_args(args) -> Filter:
         kind=getattr(args, "kind", "") or "",
         keyword=getattr(args, "grep", "") or "",
         gguf_only=bool(getattr(args, "gguf_only", False)),
+        capability=getattr(args, "capability", "") or "",
+        arch=getattr(args, "arch", "") or "",
+        openness=getattr(args, "openness", "") or "",
     )
 
 
@@ -72,12 +79,53 @@ def _load(args, cfg: Config, *, force: bool = False):
         raise SystemExit(2) from exc
 
 
+# ---------------------------------------------------------- 分类概览
+def _print_taxonomy(cat) -> int:
+    """打印能力类型 / 架构 / 开源度三个维度的分布。
+
+    直接读 catalog 的 taxonomy_index（作者算好的），不自己遍历统计。
+    """
+    print("=== 能力类型 ===")
+    kw = 12
+    print(_pad("类型", kw) + _pad("说明", 20)
+          + _pad("模型", 6, "right") + _pad("下载", 14, "right"))
+    print("-" * (kw + 20 + 6 + 14))
+    for key, count, downloads in capability_counts(cat):
+        print(_pad(capability_label(key), kw) + _pad(capability_desc(key) or "-", 20)
+              + _pad(str(count), 6, "right")
+              + _pad(f"{downloads:,}", 14, "right"))
+
+    arch = arch_counts(cat)
+    if arch:
+        print()
+        print("=== 推理架构 ===")
+        for key, count in arch:
+            note = "" if key in ("transformer", "moe") else "  ⚠ 需逐模型适配"
+            print(_pad(arch_label(key), 16) + _pad(str(count), 6, "right") + note)
+
+    op = openness_counts(cat)
+    if op:
+        print()
+        print("=== 开源透明度 ===")
+        for key, count in op:
+            print(_pad(openness_label(key), 12) + _pad(str(count), 6, "right"))
+
+    print()
+    print("按能力筛：ggufmm list --capability vision-chat --gguf-only --models")
+    print("按架构筛：ggufmm list --arch moe --gguf-only --models")
+    return 0
+
+
 # ---------------------------------------------------------------- list
 def cmd_list(args, cfg: Config) -> int:
     fr = _load(args, cfg)
     cat = fr.catalog
     flt = _filter_from_args(args)
     _print_header(cfg, fr)
+
+    # ---- 三重分类概览 ----
+    if getattr(args, "taxonomy", False):
+        return _print_taxonomy(cat)
 
     # ---- 单仓库：量化分组视图 ----
     if getattr(args, "repo", ""):
@@ -94,6 +142,16 @@ def cmd_list(args, cfg: Config) -> int:
         print(f"  {len(model.files)} 文件  {human_size(model.total_size())}  "
               f"下载 {model.downloads}  喜欢 {model.likes}")
         print(f"  更新时间 {model.last_modified}")
+        # 三重分类
+        cap = model.capability
+        bits = [f"能力 {capability_label(cap)}"]
+        if capability_desc(cap):
+            bits[-1] += f"（{capability_desc(cap)}）"
+        at = arch_text(model.arch)
+        if at:
+            bits.append(f"架构 {at}")
+        bits.append(f"开源度 {openness_label(model.openness)}")
+        print("  " + "  ·  ".join(bits))
         print()
         quants = model_quants(cat, model.repo_id, flt)
         if not quants:
@@ -141,18 +199,38 @@ def cmd_list(args, cfg: Config) -> int:
         return 0
 
     # ---- 模型层：--models 或 指定了 --family / --quant / --grep ----
-    if args.models or any((flt.family, flt.quant, flt.kind, flt.keyword)):
+    if args.models or any((flt.family, flt.quant, flt.kind, flt.keyword,
+                           flt.capability, flt.arch, flt.openness)):
         models = list_models(cat, flt)
         if not models:
             print("没有匹配的模型。")
             return 0
-        print(f"{'仓库':<52}{'下载':>10}{'文件':>6}{'量化':>6}{'体积':>10}")
-        print("-" * 86)
+        # 表头加了「类型」列，用显示宽度对齐（中文占 2 列）
+        rw, dw, fw, qw, sw = 52, 10, 6, 6, 10
+        print(_pad("标记", 6) + _pad("仓库", rw) + _pad("下载", dw, "right")
+              + _pad("文件", fw, "right") + _pad("量化", qw, "right")
+              + _pad("体积", sw, "right"))
+        print("-" * (6 + rw + dw + fw + qw + sw))
         for fam, m in models:
-            print(f"{m.repo_id:<52}{m.downloads:>10}{len(m.files):>6}"
-                  f"{len(m.quant_labels()):>6}{human_size(m.total_size()):>10}")
+            # [能力] 架构 开源度
+            tag = f"[{capability_mark(m.capability)}]"
+            at = arch_text(m.arch)
+            bits = [tag]
+            if at:
+                bits.append(at)
+            om = openness_mark(m.openness)
+            if om:
+                bits.append(om)
+            mark = " ".join(bits)
+            print(_pad(mark, 6) + _pad(m.repo_id, rw)
+                  + _pad(str(m.downloads), dw, "right")
+                  + _pad(str(len(m.files)), fw, "right")
+                  + _pad(str(len(m.quant_labels())), qw, "right")
+                  + _pad(human_size(m.total_size()), sw, "right"))
         print(f"\n共 {len(models)} 个模型。")
         print("用法：--files 看文件明细；get --repo <repo> --quant <标签> 下载")
+        print("标记：[C]对话 [V]识图 [I]生图 [D]生视频 [A]语音识别 [T]语音合成")
+        print("      [U]音频对话 [E]向量检索 [X]全模态 [?]其他；★完全开源 ☆开放权重")
         return 0
 
     # ---- 家族层（默认）----
@@ -594,7 +672,17 @@ def build_parser() -> argparse.ArgumentParser:
     ls.add_argument("--family", "-f", default="", help="家族名（子串匹配）")
     ls.add_argument("--repo", "-r", default="", help="单仓库精确名，查看其量化分组")
     ls.add_argument("--quant", "-q", default="", help="量化标签（等值，如 Q4_K_M）")
-    ls.add_argument("--kind", default="", choices=["", "gguf", "raw"], help="文件类型")
+    ls.add_argument("--kind", default="", choices=["", "gguf", "raw", "other"],
+                    help="文件类型 gguf/raw/other")
+    ls.add_argument("--capability", "--cap", dest="capability", default="",
+                    choices=["", *CAPABILITY_ORDER],
+                    help="能力类型（对话/识图/生图/生视频/语音识别/语音合成/音频对话/向量检索/全模态/其他）")
+    ls.add_argument("--arch", default="", help="推理架构，如 moe / mamba / rwkv")
+    ls.add_argument("--openness", default="",
+                    choices=["", "fully-open", "open-weights", "unknown"],
+                    help="开源透明度")
+    ls.add_argument("--taxonomy", action="store_true",
+                    help="只看三重分类概览，不列模型")
     ls.add_argument("--grep", "-g", default="", help="仓库名或文件名关键词")
     ls.add_argument("--gguf-only", action="store_true", help="只要 GGUF")
     ls.add_argument("--models", action="store_true", help="展开到模型层")
