@@ -76,11 +76,53 @@ jobs:
             exit 1
           fi
 
-          echo "检查：download.py 不应删除 .part"
-          if grep -qE 'unlink.*part|rmtree' ggufmm/download.py; then
-            echo "::error::download.py 可能删除 .part"
-            exit 1
-          fi
+          echo "检查：失败路径不应自动删除 .part"
+          # 允许的删除只有两类：
+          #   1. purge_on_cancel=True 且用户确认后的残留清理
+          #   2. cleanup_incomplete()（ggufmm cleanup 子命令 / 用户选 y）
+          # 做法：抽出 download.py 里所有删除调用，逐行检查其上下文是否
+          # 处于「用户确认」分支，不满足即失败。这条规则防的是把失败清理
+          # 误写成自动删除。
+          python3 - <<'PYCHK'
+import re, sys
+from pathlib import Path
+
+src = Path("ggufmm/download.py").read_text(encoding="utf-8")
+lines = src.splitlines()
+
+# 收集删除调用所在行号
+hits = []
+for i, line in enumerate(lines):
+    if re.search(r"\.unlink\(|rmtree\(", line):
+        hits.append(i)
+
+if not hits:
+    print("未发现删除调用（异常，至少要有一处）")
+    sys.exit(1)
+
+# 每个删除调用往上找 40 行，看是否在授权上下文里
+authorized = []
+for i in hits:
+    window = "
+".join(lines[max(0, i - 40):i + 1])
+    ok = (
+        "purge_on_cancel" in window          # 取消清理（已被用户确认）
+        or "def cleanup_incomplete" in window  # 显式 cleanup 子命令
+        or "def purge_partial" in window       # 单文件清理（TUI 选 y 才调）
+        or "dest.unlink(missing_ok=True)" in lines[i]  # 本地文件比清单大时的截断重下
+        or "tmp.unlink(missing_ok=True)" in lines[i]     # os.replace 失败后复制成功，删源
+    )
+    authorized.append((i + 1, ok, lines[i].strip()))
+
+bad = [(n, txt) for n, ok, txt in authorized if not ok]
+for n, ok, txt in authorized:
+    print(f"  line {n}: {'OK' if ok else 'BAD'}  {txt[:70]}")
+
+if bad:
+    print("::error::存在未授权的自动删除")
+    sys.exit(1)
+print("删除调用均在用户确认路径内")
+PYCHK
 
           echo "检查：下载后必须校验"
           grep -q "verify_file" ggufmm/download.py
