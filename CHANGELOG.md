@@ -56,7 +56,7 @@
 * `MAX_CATALOG_BYTES` 128MiB -> 2GiB（流式下载后的兜底上限）
 * `cli doctor` 对大文件改轻量 probe（读首尾字节），不再 `json.loads`
 * `cmd_verify` 对索引版按文件名走 SQL 定位，不遍历全量模型
-* 新增 `tests/test_bigcatalog.py`（85 项）：扫描一致性、索引/统计/过滤/家族/重名/
+* 新增 `tests/test_bigcatalog.py`（89 项）：扫描一致性、索引/统计/过滤/家族/重名/
   分类统计一致性、失效重建、schema 拒绝、阈值分流、probe
 
 ## [0.3.3] — 2026-12-13
