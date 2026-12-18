@@ -107,9 +107,25 @@ def matched_files(model: CatalogModel, flt: Filter) -> tuple[CatalogFile, ...]:
 
 
 # ---------------------------------------------------------------- 文件级查询
-def query_files(cat: Catalog, flt: Filter) -> list[tuple[CatalogFamily, CatalogModel, CatalogFile]]:
+def _is_indexed(cat) -> bool:
+    """IndexedCatalog（超大 catalog 的 SQLite 索引视图）吗？"""
+    return callable(getattr(cat, "select_models", None))
+
+
+def query_files(cat, flt: Filter) -> list[tuple]:
     """返回所有满足条件的 (family, model, file) 三元组。"""
-    out: list[tuple[CatalogFamily, CatalogModel, CatalogFile]] = []
+    out: list[tuple] = []
+    if _is_indexed(cat):
+        # 走 SQL：先用过滤条件挑出命中的模型，再取文件
+        for summary in cat.select_models(flt):
+            fam, model = cat.pair(summary)
+            if flt.has_model_condition():
+                for f in matched_files(model, flt):
+                    out.append((fam, model, f))
+            else:
+                for f in model.files:
+                    out.append((fam, model, f))
+        return out
     for fam in cat.families:
         if not family_matches(fam, flt.family):
             continue
@@ -126,8 +142,15 @@ def query_files(cat: Catalog, flt: Filter) -> list[tuple[CatalogFamily, CatalogM
 
 
 # ---------------------------------------------------------------- 家族列表
-def list_families(cat: Catalog, flt: Filter | None = None) -> list[CatalogFamily]:
+def list_families(cat, flt: Filter | None = None) -> list:
     flt = flt or Filter()
+    if _is_indexed(cat):
+        fams = cat.families
+        if flt.is_empty() or not flt.has_model_condition():
+            return [f for f in fams if family_matches(f, flt.family)]
+        # 有条件：SQL 找出命中的家族
+        hit = {s.family_id for s in cat.select_models(flt)}
+        return [f for f in fams if f.id in hit]
     out = []
     for fam in cat.families:
         if not family_matches(fam, flt.family):
@@ -141,8 +164,10 @@ def list_families(cat: Catalog, flt: Filter | None = None) -> list[CatalogFamily
     return out
 
 
-def list_models(cat: Catalog, flt: Filter) -> list[tuple[CatalogFamily, CatalogModel]]:
-    out: list[tuple[CatalogFamily, CatalogModel]] = []
+def list_models(cat, flt: Filter) -> list[tuple]:
+    if _is_indexed(cat):
+        return [cat.pair(s) for s in cat.select_models(flt)]
+    out: list[tuple] = []
     for fam in cat.families:
         if not family_matches(fam, flt.family):
             continue
@@ -183,6 +208,10 @@ def capability_counts(cat: Catalog) -> list[tuple[str, int, int]]:
     优先用 catalog 自带的 taxonomy_index（作者已算好，不必自己遍历）；
     缺失时回落到遍历，保证旧 catalog 也能用。
     """
+    if _is_indexed(cat):
+        rows = cat._index.kind_counts()
+        if rows:
+            return rows
     idx = cat.taxonomy_index.get("kinds") or {}
     if idx:
         rows = []
@@ -208,6 +237,10 @@ def capability_counts(cat: Catalog) -> list[tuple[str, int, int]]:
 
 def arch_counts(cat: Catalog) -> list[tuple[str, int]]:
     """按推理架构统计模型数。一个模型可计入多个架构。"""
+    if _is_indexed(cat):
+        rows = cat._index.arch_counts()
+        if rows:
+            return rows
     idx = cat.taxonomy_index.get("architectures") or {}
     if idx:
         rows = []
@@ -225,6 +258,10 @@ def arch_counts(cat: Catalog) -> list[tuple[str, int]]:
 
 
 def openness_counts(cat: Catalog) -> list[tuple[str, int]]:
+    if _is_indexed(cat):
+        rows = cat._index.openness_counts()
+        if rows:
+            return rows
     idx = cat.taxonomy_index.get("openness") or {}
     if idx:
         rows = []
@@ -241,11 +278,14 @@ def openness_counts(cat: Catalog) -> list[tuple[str, int]]:
 
 
 # ---------------------------------------------------------------- 统计摘要
-def summarize(cat: Catalog) -> str:
-    unknown = sum(
-        1 for fam in cat.families for m in fam.models
-        for f in m.files if f.quant_label == UNKNOWN_QUANT
-    )
+def summarize(cat) -> str:
+    if _is_indexed(cat):
+        unknown = cat.unknown_quant_count()
+    else:
+        unknown = sum(
+            1 for fam in cat.families for m in fam.models
+            for f in m.files if f.quant_label == UNKNOWN_QUANT
+        )
     parts = [
         f"{len(cat.families)} 家族",
         f"{cat.model_count} 模型",

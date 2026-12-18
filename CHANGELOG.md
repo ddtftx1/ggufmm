@@ -2,6 +2,63 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.4] — 2026-12-19
+
+**支持超大 catalog.json**：最新一份已经 317MB（53,865 模型 / 846,986 文件 /
+32 家族），以后还会更大。
+
+之前整包 `json.loads`：317MB 的内存峰值超过 1GB，手机必 OOM；
+`MAX_CATALOG_BYTES = 128MiB` 更是直接拒收；`net.get_bytes` 用 `resp.read()`
+整包读进内存；`NameIndex.from_catalog` 遍历 84 万文件建 Python 字典。
+
+### 做法
+
+新增两层：
+
+| 新模块 | 职责 |
+|---|---|
+| `ggufmm/jsonstream.py` | mmap + 流式扫描 catalog.json，内存只占「一个模型」 |
+| `ggufmm/catindex.py` | SQLite 磁盘索引 + 与 `Catalog` 同 API 的 `IndexedCatalog` |
+
+当 catalog 文件 >= `LARGE_CATALOG_BYTES`（32MiB）时自动走索引路径：
+
+1. `catindex.build_index()` 流式扫一遍 json，把 families / models / files
+   写进 `catalog.json.idx`（只建一次；以后按 size+mtime 判新鲜度，json 变了就自动重建）
+2. `IndexedCatalog` 的家族、模型、文件全部是惰性视图：`select_models(flt)` 用 SQL 筛，
+   `IndexedFamily` 带预聚合的 model/file/gguf 计数与能力标签，不再 `len(fam.models)`
+   触发上万模型的全量加载
+3. 查询层（`query.list_models / list_families / query_files / capability_counts`）
+   自动识别索引版，条件直接下推到 SQL
+4. `layout.index_for()` 对索引版直接返回 `CatalogIndex` 的 collides() 包装，不再建字典
+
+### 实测（8 核 / 7.6GB 设备，317MB 真实样本）
+
+| 阶段 | 结果 |
+|---|---|
+| 首次建索引（流式扫描 + 写 SQLite） | 85.9s，RSS 峰值 92MB，索引 220MB |
+| 家族层 TUI 重建 | 0.00s |
+| Qwen 家族 12,993 模型层 | 1.99s |
+| 量化层 / 文件层 | 0.06s / 0.01s |
+| 过滤（capability / arch / quant / keyword） | 0.7-5.8s |
+
+对比：原来 317MB 整包 `json.loads` 峰值 >1GB（必 OOM）。
+
+### 流式扫描的坑
+
+* `raw_decode` 从 idx 0 起就必须是值（不跳空白）——调用前必须 `skip_ws`，
+  否则会进入「加倍缓冲 -> 直到 OOM」的死循环（实测把整个进程打挂了）
+* `errors="ignore"` 会丢字节、字符偏移换算回字节会错位，必须 strict 解码
+* `taxonomy_index` 里的 `repo_ids` 白占 8MB 且客户端用不到，扫时直接丢掉
+
+### 其他
+
+* 远程拉取改流式下载（`download_file` 分块 + Range 续传），不再 `resp.read()` 整包进内存
+* `MAX_CATALOG_BYTES` 128MiB -> 2GiB（流式下载后的兜底上限）
+* `cli doctor` 对大文件改轻量 probe（读首尾字节），不再 `json.loads`
+* `cmd_verify` 对索引版按文件名走 SQL 定位，不遍历全量模型
+* 新增 `tests/test_bigcatalog.py`（85 项）：扫描一致性、索引/统计/过滤/家族/重名/
+  分类统计一致性、失效重建、schema 拒绝、阈值分流、probe
+
 ## [0.3.3] — 2026-12-13
 
 **修复 lmarun 的终端转发**：输入重复回显、方向键显示成 `^[[D`、Ctrl+C 没反应。

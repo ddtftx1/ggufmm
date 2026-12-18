@@ -239,23 +239,47 @@ class App:
 
         if self.level == LEVEL_FAMILIES:
             for fam in list_families(cat, self.filter):
-                right = (f"{len(fam.models)} 模型  "
+                # IndexedFamily 有预聚合字段，不走 fam.models（会把上万模型全加载）
+                n_models = getattr(fam, "model_count", None)
+                if n_models is None:
+                    n_models = len(fam.models)
+                right = (f"{n_models} 模型  "
                          f"{fam.file_count} 文件  {human_size(fam.total_size)}")
                 # 这个家族里出现了哪些能力类型（去重，最多 3 个标记）
-                tags: list[str] = []
-                for m in fam.models:
-                    mk = capability_mark(m.capability)
-                    if mk not in tags:
-                        tags.append(mk)
+                caps = getattr(fam, "caps", None)
+                if caps is None:
+                    tags = []
+                    for m in fam.models:
+                        mk = capability_mark(m.capability)
+                        if mk not in tags:
+                            tags.append(mk)
+                else:
+                    tags = []
+                    for c in caps:
+                        mk = capability_mark(c)
+                        if mk not in tags:
+                            tags.append(mk)
                 label = fam.name + ("  " + "".join(tags[:3]) if tags else "")
                 rows.append(Row(label, right, fam))
 
         elif self.level == LEVEL_MODELS:
-            for fam, m in list_models(cat, self.filter):
+            # 进入某个家族后：把家族名下推给 SQL，别把 5 万个模型全捞回来再过滤
+            if self.family and callable(getattr(cat, "select_models", None)):
+                pairs = [cat.pair(s) for s in cat.select_models(
+                    self.filter, family_name=self.family)]
+            else:
+                pairs = list_models(cat, self.filter)
+            for fam, m in pairs:
                 if self.family and fam.name != self.family:
                     continue
-                right = (f"{len(m.files)} 文件  "
-                         f"{len(m.quant_labels())} 量化  {human_size(m.total_size())}")
+                n_files = getattr(m, "file_count", None)
+                if n_files is None:
+                    n_files = len(m.files)
+                n_quants = getattr(m, "quant_count", None)
+                if n_quants is None:
+                    n_quants = len(m.quant_labels())
+                right = (f"{n_files} 文件  "
+                         f"{n_quants} 量化  {human_size(m.total_size())}")
                 # 能力标记 + 架构 + 开源度：窄屏也能一眼看出这模型干什么的
                 prefix = f"[{capability_mark(m.capability)}] "
                 at = arch_text(m.arch)

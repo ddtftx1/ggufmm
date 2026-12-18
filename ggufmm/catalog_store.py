@@ -5,6 +5,10 @@
   2. 远程 catalog_url（GitHub Releases latest）
   3. 内置 seed_catalog.json
 
+超大 catalog（≥ LARGE_CATALOG_BYTES）不再整体 json.loads：
+  * 走 catindex（mmap 流式扫描 → SQLite 索引）→ IndexedCatalog
+  * 远程下载也流式落盘（download_file 分块 + Range 续传），不把整个响应读进内存
+
 红线：
   * 远程拉取失败 **不清空** 本地缓存
   * 本地缓存损坏时保留原文件（改名留档），再走远程/种子
@@ -14,11 +18,13 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
+from . import catindex
 from .config import SEED_CATALOG_PATH, Config
 from .logs import get_logger
 from .models import Catalog
@@ -26,7 +32,11 @@ from .net import HttpClient, HttpError, atomic_write_bytes
 
 log = get_logger("catalog")
 
-MAX_CATALOG_BYTES = 128 << 20      # 128MiB，超出视为异常响应
+MAX_CATALOG_BYTES = 2 << 30           # 2GiB，流式下载后的兜底上限
+
+#: 超过这个大小就走 SQLite 索引，不再整体 json.loads。
+#: 317MB 的实测 json.loads 峰值 >1GB；32MiB 是保守的分界线。
+LARGE_CATALOG_BYTES = 32 << 20
 
 
 class CatalogError(RuntimeError):
@@ -35,7 +45,7 @@ class CatalogError(RuntimeError):
 
 @dataclass(slots=True)
 class FetchResult:
-    catalog: Catalog
+    catalog: Any
     origin: str            # cache / remote / seed
     age_days: float        # 缓存年龄；remote 与 seed 为 0
     detail: str = ""       # 给用户看的说明
@@ -74,6 +84,17 @@ def _quarantine(path: Path, reason: str) -> None:
         log.warning("缓存损坏（%s），留档失败：%s", reason, exc)
 
 
+def load_catalog_file(path: Path, *, origin: str = "cache",
+                      status: Callable[[str], None] | None = None):
+    """小文件全量解析；大文件走 SQLite 索引（惰性视图）。"""
+    path = Path(path)
+    if catindex.is_large(path, LARGE_CATALOG_BYTES):
+        if catindex.index_needs_build(path) and status:
+            status("正在建立超大索引的本地索引（首次需几十秒）…")
+        return catindex.load_indexed_catalog(path, origin=origin)
+    return Catalog.from_json(_read_json(path), origin=origin)
+
+
 class CatalogStore:
     def __init__(self, cfg: Config, http: HttpClient | None = None) -> None:
         self.cfg = cfg
@@ -102,7 +123,7 @@ class CatalogStore:
         if cache.exists() and not force_refresh:
             if age <= self.cfg.cache_ttl_days:
                 try:
-                    cat = Catalog.from_json(_read_json(cache), origin="cache")
+                    cat = load_catalog_file(cache, origin="cache", status=status)
                     status(f"使用本地缓存（{age:.1f} 天前）")
                     return FetchResult(cat, "cache", age,
                                        f"缓存 {age:.1f} 天，未超过 {self.cfg.cache_ttl_days:g} 天")
@@ -116,7 +137,7 @@ class CatalogStore:
         if not offline:
             status("正在拉取远程 catalog…")
             try:
-                cat = self._fetch_remote()
+                cat = self._fetch_remote(status=status)
                 status("远程 catalog 已更新")
                 return FetchResult(cat, "remote", 0.0, "来自远程发布")
             except (HttpError, ValueError, json.JSONDecodeError, OSError) as exc:
@@ -125,7 +146,7 @@ class CatalogStore:
                 # 远程失败 → 退回过期缓存（关键：不清空）
                 if cache.exists():
                     try:
-                        cat = Catalog.from_json(_read_json(cache), origin="cache")
+                        cat = load_catalog_file(cache, origin="cache", status=status)
                         return FetchResult(
                             cat, "cache", age,
                             f"远程不可用，沿用 {age:.1f} 天前的缓存（{exc}）"
@@ -139,35 +160,82 @@ class CatalogStore:
         return self._load_seed()
 
     # ------------------------------------------------------------ 远程
-    def _fetch_remote(self) -> Catalog:
+    def _fetch_remote(self, status: Callable[[str], None] | None = None):
         url = self.cfg.catalog_url
         log.info("GET %s", url)
-        body = self.http.get_bytes(url, limit=MAX_CATALOG_BYTES)
-
-        if not body.strip():
-            raise ValueError("远程返回空响应")
-
-        # 先验证是合法 JSON 再落盘，避免写入半截内容
-        raw = json.loads(body.decode("utf-8"))
-        cat = Catalog.from_json(raw, origin="remote")
+        streamer = getattr(self.http, "download_file", None)
+        if callable(streamer):
+            cat, size = self._fetch_remote_stream(url, status=status)
+        else:
+            # 测试/自定义 http 只实现了 get_bytes：保留旧路径
+            body = self.http.get_bytes(url, limit=MAX_CATALOG_BYTES)
+            if not body.strip():
+                raise ValueError("远程返回空响应")
+            raw = json.loads(body.decode("utf-8"))
+            cat = Catalog.from_json(raw, origin="remote")
+            size = len(body)
+            atomic_write_bytes(self.cfg.catalog_path, body)
 
         try:
             atomic_write_json_meta(self.cfg.catalog_meta_path, {
                 "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "url": url,
-                "bytes": len(body),
-                "generated_at": cat.generated_at,
-                "source": cat.source,
-                "stats": cat.stats,
+                "bytes": size,
+                "generated_at": getattr(cat, "generated_at", ""),
+                "source": getattr(cat, "source", ""),
+                "stats": getattr(cat, "stats", {}),
             })
         except OSError as exc:
             log.debug("写 meta 失败：%s", exc)
 
-        # 原子落盘
-        atomic_write_bytes(self.cfg.catalog_path, body)
         log.info("catalog 已缓存：%d 字节，%d 家族 / %d 模型 / %d 文件",
-                 len(body), len(cat.families), cat.model_count, cat.file_count)
+                 size, len(cat.families), cat.model_count, cat.file_count)
         return cat
+
+    def _fetch_remote_stream(self, url: str,
+                             status: Callable[[str], None] | None = None):
+        """流式下载到 .part，完整后再验证/建索引并原子换入。"""
+        part = self.cfg.catalog_path.with_name(self.cfg.catalog_path.name + ".part")
+
+        def on_progress(done: int, total: int) -> None:
+            if status and total and done and done % (16 << 20) < (1 << 20):
+                try:
+                    status(f"正在拉取远程 catalog… {done * 100 // total}%")
+                except Exception:
+                    pass
+
+        try:
+            self.http.download_file(url, part, progress=on_progress)
+        except HttpError:
+            raise
+        except Exception as exc:  # 保底：把未知错误也归到 HttpError
+            raise HttpError(f"下载 catalog 失败: {exc}（{url}）", None, url) from exc
+
+        if not part.exists() or part.stat().st_size == 0:
+            raise ValueError("远程返回空响应")
+
+        try:
+            if catindex.is_large(part, LARGE_CATALOG_BYTES):
+                if status:
+                    status("正在校验并建立本地索引…")
+                part_idx = catindex._index_path_of(part)
+                if not catindex.is_fresh(part, part_idx):
+                    catindex.build_index(part, part_idx)
+                # 先把 json 换入，再把索引换入（中途崩溃 → 索引 stale → 自动重建）
+                os.replace(part, self.cfg.catalog_path)
+                os.replace(part_idx, catindex._index_path_of(self.cfg.catalog_path))
+                cat = catindex.load_indexed_catalog(self.cfg.catalog_path,
+                                                    origin="remote")
+            else:
+                raw = json.loads(part.read_text(encoding="utf-8"))
+                cat = Catalog.from_json(raw, origin="remote")
+                os.replace(part, self.cfg.catalog_path)
+        except (ValueError, json.JSONDecodeError, OSError) as exc:
+            # 下载到的内容不合法：留档，绝不覆盖现有缓存
+            log.warning("远程 catalog 校验失败：%s", exc)
+            _quarantine(part, f"远程内容无效: {exc}")
+            raise
+        return cat, self.cfg.catalog_path.stat().st_size
 
     # ------------------------------------------------------------ 种子
     def _load_seed(self) -> FetchResult:
@@ -178,7 +246,7 @@ class CatalogStore:
                 "请检查网络，或确认安装包完整（ggufmm/data/seed_catalog.json）"
             )
         try:
-            cat = Catalog.from_json(_read_json(seed), origin="seed")
+            cat = load_catalog_file(seed, origin="seed")
         except (ValueError, json.JSONDecodeError, OSError) as exc:
             raise CatalogError(f"内置种子损坏：{exc}") from exc
 

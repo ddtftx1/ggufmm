@@ -124,7 +124,15 @@ class NameIndex:
 _INDEX_CACHE: dict[int, NameIndex] = {}
 
 
-def index_for(catalog) -> NameIndex:
+def index_for(catalog):
+    """拿 catalog 的文件名索引。
+
+    IndexedCatalog（超大 catalog 的 SQLite 视图）自带 collides()，
+    直接返回它——不去遍历几十万个文件建 Python 字典。
+    """
+    maker = getattr(catalog, "name_index", None)
+    if callable(maker):
+        return maker()
     key = id(catalog)
     idx = _INDEX_CACHE.get(key)
     if idx is None:

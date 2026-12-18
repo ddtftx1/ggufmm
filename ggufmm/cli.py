@@ -131,8 +131,13 @@ def cmd_list(args, cfg: Config) -> int:
     if getattr(args, "repo", ""):
         hit = cat.find_model(args.repo)
         if not hit:
-            hits = [m.repo_id for _, m in cat.iter_models()
-                    if args.repo.lower() in m.repo_id.lower()]
+            if callable(getattr(cat, "select_models", None)):
+                from .query import Filter as _F
+                hits = [s.repo_id for s in cat.select_models(
+                    _F(keyword=args.repo))][:5]
+            else:
+                hits = [m.repo_id for _, m in cat.iter_models()
+                        if args.repo.lower() in m.repo_id.lower()][:5]
             print(f"没有精确匹配的仓库 {args.repo}")
             if hits:
                 print("相近的：" + "、".join(hits[:5]))
@@ -503,17 +508,37 @@ def cmd_verify(args, cfg: Config) -> int:
     try:
         fr = CatalogStore(cfg).load(offline=True)
         cat = fr.catalog
-        for fam, model in cat.iter_models():
-            for f in model.files:
+        found = False
+        if callable(getattr(cat, "select_models", None)):
+            # 索引版：按文件名定位候选，不遍历全量模型
+            target_name = path.name
+            for repo_id, fpath, fsize, fsha, fkind in cat._index.files_by_name(target_name):
                 try:
-                    cand = target_path(cfg.model_dir, model.repo_id, f.path)
+                    cand = target_path(cfg.model_dir, repo_id, fpath)
                 except UnsafePathError:
                     continue
                 if cand == path.resolve():
-                    expected_size = f.size
-                    expected_sha = f.sha256
-                    require_gguf = (f.kind == KIND_GGUF)
-                    print(f"清单匹配：{model.repo_id} :: {f.path}")
+                    expected_size = int(fsize or 0)
+                    expected_sha = str(fsha or "")
+                    require_gguf = (fkind == KIND_GGUF)
+                    print(f"清单匹配：{repo_id} :: {fpath}")
+                    found = True
+                    break
+        else:
+            for fam, model in cat.iter_models():
+                for f in model.files:
+                    try:
+                        cand = target_path(cfg.model_dir, model.repo_id, f.path)
+                    except UnsafePathError:
+                        continue
+                    if cand == path.resolve():
+                        expected_size = f.size
+                        expected_sha = f.sha256
+                        require_gguf = (f.kind == KIND_GGUF)
+                        print(f"清单匹配：{model.repo_id} :: {f.path}")
+                        found = True
+                        break
+                if found:
                     break
     except CatalogError:
         pass
@@ -613,7 +638,12 @@ def _writable(p: Path) -> bool:
 
 
 def _cache_ok(p: Path) -> bool:
+    """本地缓存是否可解析。大文件不走 json.loads，改成轻量探测。"""
     try:
+        from . import catindex
+        from .catalog_store import LARGE_CATALOG_BYTES
+        if catindex.is_large(p, LARGE_CATALOG_BYTES):
+            return catindex.probe(p)
         from .catalog_store import _read_json
         from .models import Catalog
         Catalog.from_json(_read_json(p))
