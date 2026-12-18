@@ -192,9 +192,9 @@ section("B. catindex 建索引 / 统计一致")
 
 from ggufmm import catindex  # noqa: E402
 from ggufmm.models import Catalog  # noqa: E402
-from ggufmm.query import (Filter, capability_counts,  # noqa: E402
+from ggufmm.query import (Filter, arch_counts, capability_counts,  # noqa: E402
                           list_families, list_models, model_quants,
-                          query_files, summarize)
+                          openness_counts, query_files, summarize)
 
 plain = Catalog.from_json(json.loads(JSON.read_text(encoding="utf-8")),
                           origin="cache")
@@ -396,6 +396,20 @@ check("旧 catalog 建索引 OK", idx_v1.model_count == 1)
 check("旧 catalog capability_counts 兜底一致",
       capability_counts(idx_v1) == capability_counts(plain_v1),
       f"{capability_counts(idx_v1)} vs {capability_counts(plain_v1)}")
+
+# 架构 / 开源度统计也要一致（走 taxonomy_index 与 SQL 兜底两条路）
+check("arch_counts 走 taxonomy_index 一致",
+      sorted(arch_counts(indexed)) == sorted(arch_counts(plain)),
+      f"{arch_counts(indexed)} vs {arch_counts(plain)}")
+check("openness_counts 走 taxonomy_index 一致",
+      sorted(openness_counts(indexed)) == sorted(openness_counts(plain)),
+      f"{openness_counts(indexed)} vs {openness_counts(plain)}")
+check("旧 catalog arch_counts 兜底一致",
+      sorted(arch_counts(idx_v1)) == sorted(arch_counts(plain_v1)),
+      f"{arch_counts(idx_v1)} vs {arch_counts(plain_v1)}")
+check("旧 catalog openness_counts 兜底一致",
+      sorted(openness_counts(idx_v1)) == sorted(openness_counts(plain_v1)),
+      f"{openness_counts(idx_v1)} vs {openness_counts(plain_v1)}")
 
 
 # ---------------------------------------------------------------- I
