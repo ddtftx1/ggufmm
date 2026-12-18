@@ -75,7 +75,7 @@ cd ~/ggufmm && bash scripts/install.sh --uninstall
 ggufmm
 ```
 
-无参数 → 直接进 TUI。首次会拉取 catalog（约 3.3MB），之后 7 天内不再联网。
+无参数 → 直接进 TUI。首次会拉取 catalog，之后 7 天内不再联网。
 
 如果拉取失败，会按下面顺序兜底，**不会清空已有缓存**：
 
@@ -84,6 +84,23 @@ ggufmm
 2. 远程 catalog_url        → 校验 JSON 合法后原子落盘
 3. 内置 seed_catalog.json  → 断网也能打开 TUI
 ```
+
+### 超大 catalog（≥ 32MiB）
+
+最新一份 catalog 已经 300MB+（5 万多模型 / 80 多万文件），以后还会更大。
+这种规模不可能整包 `json.loads`（内存峰值 >1GB），所以超过 32MiB 会自动改走
+**mmap 流式扫描 + SQLite 磁盘索引**：
+
+```
+catalog.json ──流式扫一遍──▶ catalog.json.idx（只建一次）
+                                │
+                          之后所有查询走 SQL，不再碰 JSON
+```
+
+* 首次建索引需几十秒（317MB 实测 85.9s，RSS 峰值 92MB）
+* json 变了（size/mtime）就自动重建，不用手动删索引
+* 内存占用与 catalog 大小基本无关（只占「一个模型」）
+* 索引文件在 `cache_dir/catalog.json.idx`（317MB → 约 220MB）
 
 ---
 
