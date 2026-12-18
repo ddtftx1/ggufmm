@@ -34,6 +34,7 @@ from .models import Catalog, CatalogFile, CatalogModel
 from .layout import index_for
 from .library import LocalLibrary
 from .query import Filter, list_families, list_models, model_quants
+from .about import LINKS, open_url
 from .quant_desc import short_desc
 from .taxonomy import (arch_desc, arch_label, arch_text, arch_warning,
                        capability_desc, capability_label, capability_mark,
@@ -70,6 +71,7 @@ HELP_TEXT = [
     ("  c", "清空标记"),
     ("  d", "下载（有标记则批量，否则当前项）"),
     ("  r", "强制刷新 catalog"),
+    ("  s", "设置（更新索引 / 打开仓库与主页）"),
     ("  i", "查看当前项详情"),
     ("", ""),
     ("退出", ""),
@@ -78,6 +80,20 @@ HELP_TEXT = [
     ("", ""),
     ("按任意键返回", ""),
 ]
+
+
+def settings_items() -> list[tuple[str, str, str]]:
+    """设置页条目：(kind, 标题, 参数)。
+
+    kind = refresh：需要阻塞联网的动作（由主循环执行，先重画再跑）
+    kind = link   ：参数是 URL，直接交给系统打开
+    """
+    items: list[tuple[str, str, str]] = [
+        ("refresh", "手动更新索引", "重新拉取 catalog.json，跳过本地缓存有效期"),
+    ]
+    for name, url in LINKS:
+        items.append(("link", f"打开{name}", url))
+    return items
 
 
 @dataclass(slots=True)
@@ -141,6 +157,11 @@ class App:
         self.job_q: queue.Queue = queue.Queue()
         self.job_thread: threading.Thread | None = None
 
+        #: 设置页（s 打开）：手动更新索引 + 打开仓库/作者主页
+        self.show_settings = False
+        self.settings_cursor = 0
+        #: 主循环看到它就先重画再阻塞刷新，避免界面看着像卡死
+        self.pending_refresh = False
         self.show_help = False
         self.tick = 0
         #: 取消下载后询问「是否删除残留」的中间态
@@ -149,21 +170,63 @@ class App:
         self.cancelled_tasks: list[DownloadTask] = []
 
     # ---------------------------------------------------------- catalog
-    def load_catalog(self) -> None:
+    def load_catalog(self, force_refresh: bool | None = None) -> None:
+        force = self.force_refresh if force_refresh is None else force_refresh
         try:
-            self.fetch = self.store.load(force_refresh=self.force_refresh,
+            self.fetch = self.store.load(force_refresh=force,
                                          offline=self.offline,
                                          on_status=self._on_status)
             # catalog 到手后才能判定「哪些文件名跨仓库重复」
             self.library.names = index_for(self.fetch.catalog)
             self.library.invalidate()
+            self.fatal = ""
             self.status = f"{self.fetch.origin_label} · {self.fetch.detail}"
         except CatalogError as exc:
             self.fatal = str(exc)
             self.status = "catalog 加载失败"
 
+    def refresh_catalog(self) -> None:
+        """手动更新索引：强制联网拉取，失败时保留当前视图。
+
+        由主循环在 pending_refresh 时调用（先重画再阻塞）。
+        """
+        if self.offline:
+            self.status = "离线模式（--offline），未发起索引更新"
+            return
+        self.status = "正在更新索引…"
+        try:
+            fr = self.store.load(force_refresh=True, offline=False,
+                                 on_status=self._on_status)
+        except CatalogError as exc:
+            self.status = f"索引更新失败：{exc}"
+            return
+        self.fetch = fr
+        self.library.names = index_for(fr.catalog)
+        self.library.invalidate()
+        self.fatal = ""
+        self.rebuild()
+        if fr.origin == "remote":
+            self.status = f"索引已更新 · {fr.detail}"
+        else:
+            # load() 拉取失败时会静默回落到旧缓存/种子，不算成功。
+            self.status = f"更新未成功，仍用{fr.origin_label} · {fr.detail}"
+
     def _on_status(self, msg: str) -> None:
         self.status = msg
+
+    def activate_setting(self) -> None:
+        """执行设置页当前选中项。"""
+        items = settings_items()
+        if not (0 <= self.settings_cursor < len(items)):
+            return
+        kind, _label, arg = items[self.settings_cursor]
+        if kind == "refresh":
+            # 不在按键处理里直接联网：主循环会先重画「正在更新」再阻塞调用。
+            self.pending_refresh = True
+            self.status = "正在更新索引…"
+        elif kind == "link":
+            _ok, msg = open_url(arg)
+            self.status = msg
 
     @property
     def catalog(self) -> Catalog:
@@ -586,6 +649,14 @@ def draw(stdscr: curses.window, app: App) -> None:
             pass
         return
 
+    if getattr(app, "show_settings", False):
+        _draw_settings(stdscr, h, w, app)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
     if app.show_help:
         _draw_help(stdscr, h, w)
         try:
@@ -659,8 +730,8 @@ def _key_hint(app: App) -> str:
     if app.job and not app.job.done:
         return " 下载中…  Esc 中断下载  （中断后可选择删除残留）"
     if app.level == LEVEL_FILES:
-        return " Enter下载 ←返回 Space标记 a全选 d下载 /搜索 ?帮助 q退出"
-    tail = " f筛选 /搜索 d下载 ?帮助 q退出"
+        return " Enter下载 ←返回 Space标记 a全选 d下载 /搜索 s设置 ?帮助 q退出"
+    tail = " f筛选 /搜索 d下载 s设置 ?帮助 q退出"
     if app.filter.capability or app.filter.arch or app.filter.openness:
         bits = []
         if app.filter.capability:
@@ -809,6 +880,52 @@ def _draw_picker(stdscr: curses.window, h: int, w: int, app: App) -> None:
          curses.A_REVERSE)
 
 
+def _draw_settings(stdscr: curses.window, h: int, w: int, app: App) -> None:
+    """设置页：手动更新索引 + 仓库/主页外链，下面列出当前索引与目录信息。"""
+    usable = w - 1
+    _add(stdscr, 0, 0, pad("设置", usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+
+    items = settings_items()
+    y = 2
+    for i, (_kind, label, arg) in enumerate(items):
+        if y >= h - 2:
+            break
+        selected = (i == app.settings_cursor)
+        mark = "» " if selected else "  "
+        left = f"{mark}{label}"
+        avail = max(4, usable - text_width(left) - 2)
+        line = two_col(left, truncate(arg, avail), usable)
+        _add(stdscr, y, 0, pad(line, usable), usable,
+             curses.A_REVERSE if selected else curses.A_NORMAL)
+        y += 1
+
+    y += 1
+    info: list[str] = []
+    if app.fetch:
+        info.append(f"当前索引  {app.fetch.origin_label} · {app.fetch.detail}")
+    if app.catalog.generated_at:
+        info.append(f"索引生成  {app.catalog.generated_at}")
+    info.append(f"索引地址  {app.cfg.catalog_url}")
+    info.append(f"模型目录  {app.cfg.model_dir}")
+    info.append(f"缓存目录  {app.cfg.cache_dir}")
+
+    for line in info:
+        if y >= h - 2:
+            break
+        _add(stdscr, y, 2, truncate(line, max(0, usable - 2)), usable - 2,
+             curses.A_DIM)
+        y += 1
+
+    if app.status and y < h - 1:
+        _add(stdscr, h - 2, 0, pad(truncate(app.status, usable), usable),
+             usable, curses.A_BOLD)
+
+    _add(stdscr, h - 1, 0,
+         pad(" ↑↓选择  Enter执行  s/Esc返回", usable), usable,
+         curses.A_REVERSE)
+
+
 def _draw_help(stdscr: curses.window, h: int, w: int) -> None:
     usable = w - 1
     _add(stdscr, 0, 0, pad("帮助", usable), usable,
@@ -895,6 +1012,21 @@ def _handle_key(app: App, ch: int) -> bool:
             app.show_help = True
         return True
 
+    # ---- 设置页 ----
+    if getattr(app, "show_settings", False):
+        items = settings_items()
+        if ch in (curses.KEY_UP, ord("k")):
+            app.settings_cursor = max(0, app.settings_cursor - 1)
+        elif ch in (curses.KEY_DOWN, ord("j")):
+            app.settings_cursor = min(max(0, len(items) - 1),
+                                      app.settings_cursor + 1)
+        elif ch in (10, 13, curses.KEY_ENTER, curses.KEY_RIGHT, ord("l")):
+            app.activate_setting()
+        elif ch in (27, ord("q"), ord("Q"), ord("s")):
+            app.show_settings = False
+            app.swallow = 1
+        return True
+
     if app.show_help:
         app.show_help = False
         app.swallow = 1
@@ -945,6 +1077,11 @@ def _handle_key(app: App, ch: int) -> bool:
         app.cursor = 0
         app.rebuild()
         app.status = f"已清除全部分类筛选 → {len(app.rows)} 项"
+        return True
+
+    if ch in (ord("s"),):
+        app.show_settings = True
+        app.settings_cursor = 0
         return True
 
     if ch in (ord("Q"),):
@@ -1020,9 +1157,9 @@ def _handle_key(app: App, ch: int) -> bool:
         return True
 
     if ch == ord("r"):
+        # 强制刷新也走主循环的 pending_refresh：先重画再阻塞联网。
+        app.pending_refresh = True
         app.status = "正在刷新 catalog…"
-        app.load_catalog()
-        app.rebuild()
         return True
 
     if ch in (ord("?"), ord("i")):
@@ -1047,6 +1184,12 @@ def _main(stdscr: curses.window, app: App) -> int:
         app.drain_queue()
         app.tick += 1
         draw(stdscr, app)
+
+        if app.pending_refresh:
+            # 先把「正在更新」画出来再阻塞联网，否则界面看着像卡死。
+            app.pending_refresh = False
+            app.refresh_catalog()
+            continue
 
         try:
             ch = stdscr.getch()
