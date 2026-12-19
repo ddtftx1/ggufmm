@@ -70,8 +70,10 @@ app = make_app()
 app.show_settings = True
 app.settings_cursor = 0
 app.activate_setting()
-check("refresh → pending_refresh 置位", app.pending_refresh is True)
-check("refresh 后状态提示『正在更新索引』", "正在更新索引" in app.status, app.status)
+check("refresh → 打开索引来源设置页", app.idx_setup is True)
+check("refresh → 关闭设置页", app.show_settings is False)
+check("refresh 不立即联网", app.pending_refresh is False and app.prog is None)
+check("状态提示选来源", "来源" in app.status, app.status)
 
 app = make_app()
 app.show_settings = True
@@ -154,17 +156,18 @@ _handle_key(app, ord("s"))
 _handle_key(app, ord("s"))
 check("设置页里再按 s 关闭", app.show_settings is False)
 
-# Enter 执行 refresh
+# Enter 执行 refresh → 进入索引来源设置页
 app = make_app()
 _handle_key(app, ord("s"))
 _handle_key(app, 10)
-check("Enter 在 refresh 项 → pending_refresh",
-      app.pending_refresh is True)
+check("Enter 在 refresh 项 → 索引来源设置页",
+      app.idx_setup is True)
 
-# r 键也走 pending_refresh
+# r 键也进索引来源设置页
 app = make_app()
 _handle_key(app, ord("r"))
-check("r 键 → pending_refresh", app.pending_refresh is True)
+check("r 键 → 索引来源设置页", app.idx_setup is True)
+check("r 键 不立即置 pending_refresh", app.pending_refresh is False)
 
 # 设置页打开时不应触发主界面动作
 app = make_app()

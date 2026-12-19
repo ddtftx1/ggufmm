@@ -72,6 +72,9 @@ jobs:
       - name: 下载设置页
         run: python tests/test_download_setup.py
 
+      - name: 索引来源设置页
+        run: python tests/test_index_setup.py
+
       - name: 取消立即生效 + 自动清理
         run: python tests/test_cancel_fast.py
       - name: lmarun 参数合规

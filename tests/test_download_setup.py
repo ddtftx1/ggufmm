@@ -30,6 +30,7 @@ from ggufmm.catalog_store import FetchResult           # noqa: E402
 from ggufmm.config import Config                       # noqa: E402
 from ggufmm.download import Downloader                 # noqa: E402
 from ggufmm.models import Catalog, CatalogFile         # noqa: E402
+import curses                                        # noqa: E402
 from ggufmm.tui import (App, Row, _handle_key, draw)   # noqa: E402
 
 passed = failed = 0
@@ -121,13 +122,15 @@ section("B. 设置页按键")
 app = make_app()
 app.enter()
 _handle_key(app, ord("j"))
-check("j 下移到自定义直链", app.dl_sel == 1, str(app.dl_sel))
+check("默认源态：j 下移到自定义直链", app.dl_sel == 1, str(app.dl_sel))
+# 输入态下 j/k/q 必须是普通字符（直链里常有）
+app.dl_url = ""
 _handle_key(app, ord("j"))
-check("再按 j 仍停在 1（只有两项）", app.dl_sel == 1, str(app.dl_sel))
 _handle_key(app, ord("k"))
-check("k 上移回默认源", app.dl_sel == 0, str(app.dl_sel))
-_handle_key(app, ord("k"))
-check("再按 k 仍停在 0", app.dl_sel == 0, str(app.dl_sel))
+check("输入态 j/k 写进链接而不是切换", app.dl_url == "jk", app.dl_url)
+app.dl_url = ""
+_handle_key(app, curses.KEY_UP)
+check("方向键上切回默认源", app.dl_sel == 0, str(app.dl_sel))
 
 app.dl_sel = 1
 for ch in "https://e.com/a.gguf":

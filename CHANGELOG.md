@@ -2,6 +2,39 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.3.7] — 2026-12-19
+
+**更新索引也先选来源。**
+
+上一版只把「下载模型」改成先进设置页；更新索引（`r` / 设置页「手动更新索引」）
+仍然是一按就联网。现在它也要先进一个「索引来源」页：
+
+| 选项 | 说明 |
+|---|---|
+| 默认源 | `cfg.catalog_url`（GitHub Releases latest 的 catalog.json） |
+| 自定义链接 | 手填 `http://` / `https://`，指向 catalog.json 或等价 json |
+
+### 改动
+
+| 位置 | 改动 |
+|---|---|
+| `catalog_store.load(url=)` | 本次拉取可覆盖 `cfg.catalog_url`；不传则行为不变 |
+| `App.open_index_setup()` | `r` / 设置页 refresh 项 → 进入索引来源设置页 |
+| `start_catalog_refresh(url=)` | 支持自定义链接；进度页标题标出「自定义来源」 |
+| `_draw_index_setup()` | 新增设置页绘制 |
+
+离线模式（`--offline`）下按 `r` 直接提示「未发起索引更新」，不进设置页。
+
+### 顺带修掉的输入缺陷
+
+设置页处于「输入链接」态时，`j` / `k` / `q` 曾被当作切换选项与退出键抢先处理，
+导致 `catalog.json` 输成 `catalog.son`、链接里的 `k` 丢失。下载设置页同一问题一并修正：
+输入态下只用方向键切回默认源，`j/k/q` 当普通字符。
+
+### 测试
+
+新增 `tests/test_index_setup.py` 43 项；13 个套件 **571 项全过**。
+
 ## [0.3.6] — 2026-12-19
 
 **下载先选源；Esc 立即停并清干净。**

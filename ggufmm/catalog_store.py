@@ -114,11 +114,13 @@ class CatalogStore:
     def load(self, *, force_refresh: bool = False,
              offline: bool = False,
              on_status: Callable[[str], None] | None = None,
-             on_progress: Callable[[dict], None] | None = None) -> FetchResult:
+             on_progress: Callable[[dict], None] | None = None,
+             url: str | None = None) -> FetchResult:
         """按三级兜底取 catalog。
 
         force_refresh=True 时跳过 TTL 检查（但仍保留缓存）。
         offline=True 时完全不发网络请求。
+        url 非空则本次拉取改用这个地址（TUI 的自定义链接）。
         """
         def status(msg: str) -> None:
             if on_status:
@@ -154,7 +156,8 @@ class CatalogStore:
         if not offline:
             status("正在拉取远程 catalog…")
             try:
-                cat = self._fetch_remote(status=status, progress=progress)
+                cat = self._fetch_remote(status=status, progress=progress,
+                                         url=url)
                 status("远程 catalog 已更新")
                 return FetchResult(cat, "remote", 0.0, "来自远程发布")
             except (HttpError, ValueError, json.JSONDecodeError, OSError) as exc:
@@ -179,8 +182,9 @@ class CatalogStore:
 
     # ------------------------------------------------------------ 远程
     def _fetch_remote(self, status: Callable[[str], None] | None = None,
-                      progress: Callable[[dict], None] | None = None):
-        url = self.cfg.catalog_url
+                      progress: Callable[[dict], None] | None = None,
+                      url: str | None = None):
+        url = url or self.cfg.catalog_url
         log.info("GET %s", url)
         streamer = getattr(self.http, "download_file", None)
         if callable(streamer):

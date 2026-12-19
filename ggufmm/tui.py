@@ -73,7 +73,7 @@ HELP_TEXT = [
     ("  c", "清空标记"),
     ("  d", "打开下载设置页（有标记则批量）"),
     ("  Esc（下载中）", "立即中断，并自动删除本次残留"),
-    ("  r", "强制刷新 catalog（进入独立进度页）"),
+    ("  r", "更新索引（先进来源设置页：默认源 / 自定义链接）"),
     ("  s", "设置（更新索引 / 打开仓库与主页）"),
     ("  i", "查看当前项详情"),
     ("", ""),
@@ -92,7 +92,8 @@ def settings_items() -> list[tuple[str, str, str]]:
     kind = link   ：参数是 URL，直接交给系统打开
     """
     items: list[tuple[str, str, str]] = [
-        ("refresh", "手动更新索引", "重新拉取 catalog.json，跳过本地缓存有效期"),
+        ("refresh", "手动更新索引",
+         "先选来源（默认源/自定义链接），再拉 catalog.json"),
     ]
     for name, url in LINKS:
         items.append(("link", f"打开{name}", url))
@@ -219,6 +220,11 @@ class App:
         self.pending_refresh = False
         self.show_help = False
         self.tick = 0
+        #: 索引来源设置页：r / 手动更新索引 先到这里，不立即联网
+        self.idx_setup = False
+        self.idx_sel = 0
+        self.idx_url = ""
+
         #: 下载设置页：文件层 Enter 先到这里，不立即下载
         self.dl_setup = False
         self.dl_sel = 0
@@ -277,8 +283,11 @@ class App:
         self.prog = None
         self.prog_q = queue.Queue()
 
-    def start_catalog_refresh(self) -> None:
-        """把「强制刷新 catalog」扔到后台线程，界面留在进度页。"""
+    def start_catalog_refresh(self, url: str = "") -> None:
+        """把「强制刷新 catalog」扔到后台线程，界面留在进度页。
+
+        url 非空则用这个自定义地址拉取（索引来源设置页填的链接）。
+        """
         if self.offline:
             self.status = "离线模式（--offline），未发起索引更新"
             return
@@ -287,6 +296,11 @@ class App:
             return
 
         pj = self.open_progress("catalog")
+        if url:
+            # 标题留在整段过程里：step / cur_label 会被进度事件覆写
+            pj.title = "正在更新索引（自定义来源）"
+            pj.cur_label = url
+            pj.message = f"来源：{url}"
 
         def on_status(msg: str) -> None:
             self.prog_q.put(("status", msg))
@@ -307,10 +321,11 @@ class App:
             self.prog_q.put(("progress", ev))
 
         def worker() -> None:
+            kw = {"url": url} if url else {}
             try:
                 fr = self.store.load(force_refresh=True, offline=False,
                                      on_status=on_status,
-                                     on_progress=on_progress)
+                                     on_progress=on_progress, **kw)
             except IndexBuildCancelled:
                 self.prog_q.put(("cancelled", None))
                 return
@@ -445,10 +460,9 @@ class App:
             return
         kind, _label, arg = items[self.settings_cursor]
         if kind == "refresh":
-            # 主循环看到 pending_refresh 就起重后台任务并切到独立进度页
-            self.pending_refresh = True
+            # 先进来源设置页（默认源 / 自定义链接），Enter 后才联网
             self.show_settings = False
-            self.status = "正在更新索引…"
+            self.open_index_setup()
         elif kind == "link":
             _ok, msg = open_url(arg)
             self.status = msg
@@ -629,6 +643,40 @@ class App:
             self.rebuild()
             return True
         return False
+
+    # ------------------------------------------------------ 索引来源设置页
+    def open_index_setup(self) -> None:
+        """r / 手动更新索引：先选来源（默认源 / 自定义链接），再联网。"""
+        if self.prog_thread is not None and self.prog_thread.is_alive():
+            self.status = "已有索引更新在进行中"
+            return
+        if self.offline:
+            self.status = "离线模式（--offline），未发起索引更新"
+            return
+        self.idx_setup = True
+        self.idx_sel = 0
+        self.idx_url = ""
+        self.status = "索引来源：Enter 开始，可改用自定义链接"
+
+    def close_index_setup(self) -> None:
+        self.idx_setup = False
+        self.idx_sel = 0
+        self.idx_url = ""
+        self.swallow = 1
+
+    def start_index_refresh_from_setup(self) -> None:
+        """设置页里按 Enter：校验选择后真正开始拉取。"""
+        url = ""
+        if self.idx_sel == 1:
+            url = self.idx_url.strip()
+            if not url:
+                self.status = "自定义链接为空：输入链接，或切回「默认源」"
+                return
+            if not (url.startswith("http://") or url.startswith("https://")):
+                self.status = "自定义链接必须以 http:// 或 https:// 开头"
+                return
+        self.close_index_setup()
+        self.start_catalog_refresh(url=url)
 
     # ------------------------------------------------------ 下载设置页
     def default_download_url(self, repo_id: str, f: CatalogFile) -> str:
@@ -1018,6 +1066,14 @@ def draw(stdscr: curses.window, app: App) -> None:
             pass
         return
 
+    if getattr(app, "idx_setup", False):
+        _draw_index_setup(stdscr, h, w, app)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
     if getattr(app, "dl_setup", False):
         _draw_download_setup(stdscr, h, w, app)
         try:
@@ -1242,6 +1298,62 @@ def _draw_confirm_purge(stdscr: curses.window, h: int, w: int, app: App) -> None
         _add(stdscr, i, 0, truncate(line, usable), usable)
     _add(stdscr, h - 1, 0, pad(" y删除  n/Esc保留", usable), usable,
          curses.A_REVERSE)
+
+
+def _draw_index_setup(stdscr: curses.window, h: int, w: int, app: App) -> None:
+    """索引来源设置页：先选来源，再拉取 catalog。"""
+    usable = w - 1
+
+    _add(stdscr, 0, 0, pad("索引来源", usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+
+    y = 2
+    if y < h - 2:
+        _add(stdscr, y, 0, truncate("更新 catalog.json（索引）", usable),
+             usable, curses.A_BOLD)
+        y += 1
+    y += 1
+
+    default_url = str(app.cfg.catalog_url or "")
+    options = [
+        ("默认源", default_url or "（无）"),
+        ("自定义链接", app.idx_url or "（尚未输入，选中后用键盘输入）"),
+    ]
+    for i, (label, val) in enumerate(options):
+        if y >= h - 3:
+            break
+        selected = (i == app.idx_sel)
+        mark = ">> " if selected else "   "
+        left = mark + label
+        avail = max(4, usable - text_width(left) - 3)
+        line = two_col(left, truncate(val, avail), usable)
+        _add(stdscr, y, 0, pad(line, usable), usable,
+             curses.A_REVERSE if selected else curses.A_NORMAL)
+        y += 1
+
+    if app.idx_sel == 1:
+        y += 1
+        if y < h - 2:
+            _add(stdscr, y, 2, "链接：", usable - 2, curses.A_BOLD)
+            y += 1
+        if y < h - 2:
+            cursor = "_" if (app.tick // 4) % 2 == 0 else " "
+            _add(stdscr, y, 4, truncate(app.idx_url + cursor, max(4, usable - 6)),
+                 max(4, usable - 6), curses.A_UNDERLINE)
+            y += 1
+        if y < h - 2:
+            tip = "支持 http/https；指向 catalog.json 或其等价 json"
+            _add(stdscr, y, 2, truncate(tip, usable - 2), usable - 2, curses.A_DIM)
+            y += 1
+
+    if app.status and y < h - 1:
+        _add(stdscr, h - 2, 0, pad(truncate(app.status, usable), usable),
+             usable, curses.A_DIM)
+
+    keys = " ↑↓选择  Enter开始  Esc返回"
+    if app.idx_sel == 1:
+        keys = " 输入链接  Backspace删除  Enter开始  Esc返回"
+    _add(stdscr, h - 1, 0, pad(keys, usable), usable, curses.A_REVERSE)
 
 
 def _draw_download_setup(stdscr: curses.window, h: int, w: int, app: App) -> None:
@@ -1531,21 +1643,55 @@ def _handle_key(app: App, ch: int) -> bool:
         app.swallow -= 1
         return True
     app.swallow = 0        # 来了实义键：立刻结束抑制
+    # ---- 索引来源设置页 ----
+    # 输入态（idx_sel==1）里 j/k/q 都是链接里的合法字符，不能当快捷键；
+    # 只有方向键上下能切回「默认源」。
+    if getattr(app, "idx_setup", False):
+        if app.idx_sel == 0:
+            if ch in (curses.KEY_DOWN, ord("j")):
+                app.idx_sel = 1
+            elif ch in (10, 13, curses.KEY_ENTER):
+                app.start_index_refresh_from_setup()
+            elif ch in (27, ord("q"), ord("Q")):
+                app.status = "已取消更新索引"
+                app.close_index_setup()
+        else:
+            if ch in (curses.KEY_UP,):
+                app.idx_sel = 0
+            elif ch in (10, 13, curses.KEY_ENTER):
+                app.start_index_refresh_from_setup()
+            elif ch == 27:
+                app.status = "已取消更新索引"
+                app.close_index_setup()
+            elif ch in (curses.KEY_BACKSPACE, 127, 8):
+                app.idx_url = app.idx_url[:-1]
+            elif 32 <= ch < 127:
+                app.idx_url = app.idx_url + chr(ch)
+        return True
+
     # ---- 下载设置页 ----
+    # 同上：输入态里 j/k/q 是链接合法字符，不可当快捷键
     if getattr(app, "dl_setup", False):
-        if ch in (curses.KEY_UP, ord("k")):
-            app.dl_sel = max(0, app.dl_sel - 1)
-        elif ch in (curses.KEY_DOWN, ord("j")):
-            app.dl_sel = min(1, app.dl_sel + 1)
-        elif ch in (10, 13, curses.KEY_ENTER):
-            app.start_download_from_setup()
-        elif ch in (27, ord("q"), ord("Q")):
-            app.status = "已取消下载"
-            app.close_download_setup()
-        elif app.dl_sel == 1 and ch in (curses.KEY_BACKSPACE, 127, 8):
-            app.dl_url = app.dl_url[:-1]
-        elif app.dl_sel == 1 and 32 <= ch < 127:
-            app.dl_url = app.dl_url + chr(ch)
+        if app.dl_sel == 0:
+            if ch in (curses.KEY_DOWN, ord("j")):
+                app.dl_sel = 1
+            elif ch in (10, 13, curses.KEY_ENTER):
+                app.start_download_from_setup()
+            elif ch in (27, ord("q"), ord("Q")):
+                app.status = "已取消下载"
+                app.close_download_setup()
+        else:
+            if ch in (curses.KEY_UP,):
+                app.dl_sel = 0
+            elif ch in (10, 13, curses.KEY_ENTER):
+                app.start_download_from_setup()
+            elif ch == 27:
+                app.status = "已取消下载"
+                app.close_download_setup()
+            elif ch in (curses.KEY_BACKSPACE, 127, 8):
+                app.dl_url = app.dl_url[:-1]
+            elif 32 <= ch < 127:
+                app.dl_url = app.dl_url + chr(ch)
         return True
 
     # ---- 独立进度页：Esc 中断，完成后任意键返回 ----
@@ -1743,9 +1889,8 @@ def _handle_key(app: App, ch: int) -> bool:
         return True
 
     if ch == ord("r"):
-        # 只置位：主循环下一帧会起后台线程并切到独立进度页。
-        app.pending_refresh = True
-        app.status = "正在刷新 catalog…"
+        # 先进来源设置页（默认源 / 自定义链接），Enter 后才联网
+        app.open_index_setup()
         return True
 
     if ch in (ord("?"), ord("i")):
