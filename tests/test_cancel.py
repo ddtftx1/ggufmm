@@ -18,6 +18,7 @@ cancel 回调才有机会在中途返回 True。如果一次性发完，循环�
 from __future__ import annotations
 
 import http.server
+import json
 import shutil
 import socketserver
 import sys
@@ -296,6 +297,15 @@ task7a = dl7.fetch(REPO, cf(), cancel=cancel_after(3))
 check("第一次已取消", task7a.status == STATUS_CANCELLED, task7a.status)
 resumed_at = task7a.bytes_done
 
+# 把 .state 里真实已完成的区间拍下来：
+# bytes_done 是各块进度之和，不是「从 0 开始的连续前缀」。
+done_ranges = []
+for _st in cfg7.incoming_dir.rglob("*.state"):
+    _data = json.loads(_st.read_text(encoding="utf-8"))
+    for _a, _b, _d in _data.get("blocks", []):
+        if _d > 0:
+            done_ranges.append((int(_a), int(_a) + int(_d) - 1))
+
 # 只看续传那次的请求：第一次被取消的记录要先清掉
 RANGE_HITS.clear()
 task7b = dl7.fetch(REPO, cf())
@@ -319,12 +329,13 @@ def _ranges(hits, total):
     return out
 
 
-segs = _ranges(RANGE_HITS, len(PAYLOAD))
+# 剔除探测请求 bytes=0-0：它不下数据，只用来问「支持 Range 吗」
+segs = _ranges([h for h in RANGE_HITS
+                if not h.strip() == "bytes=0-0"], len(PAYLOAD))
 
 # 分段并行下，各段各自从断点继下，请求区间不一定从 0 开始。
-# 正确的判据：请求区间的并集 + 上次索引已完成的字节，应该完整覆盖文件。
-prefix = max(resumed_at, 0)
-intervals = sorted([(0, prefix)] + segs) if prefix else sorted(segs)
+# 正确的判据：本次请求区间 ∪ 上次已完成区间，应该完整覆盖文件。
+intervals = sorted(segs + done_ranges)
 covered = 0
 cursor = 0
 ok_cover = True
@@ -340,7 +351,7 @@ for a, b in intervals:
 
 check("Range 覆盖全部字节且没重复下",
       ok_cover and cursor >= len(PAYLOAD) and covered == len(PAYLOAD),
-      f"covered={covered} cursor={cursor} prefix={prefix} "
+      f"covered={covered} cursor={cursor} done={len(done_ranges)} "
       f"segs={len(segs)} {intervals[:4]}")
 
 check("续传不从 0 重下",
