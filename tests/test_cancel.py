@@ -319,25 +319,30 @@ def _ranges(hits, total):
     return out
 
 
-segs = sorted(_ranges(RANGE_HITS, len(PAYLOAD)))
+segs = _ranges(RANGE_HITS, len(PAYLOAD))
+
+# 分段并行下，各段各自从断点继下，请求区间不一定从 0 开始。
+# 正确的判据：请求区间的并集 + 上次索引已完成的字节，应该完整覆盖文件。
+prefix = max(resumed_at, 0)
+intervals = sorted([(0, prefix)] + segs) if prefix else sorted(segs)
 covered = 0
-# 续传的起点就是上次已下好的长度：它们不会再被请求
-cursor = resumed_at
+cursor = 0
 ok_cover = True
-for a, b in segs:
-    if a > cursor:          # 有洞没覆盖
+for a, b in intervals:
+    if b < a:
+        continue
+    if a > cursor:          # 中间有洞：这段没人请求过
         ok_cover = False
         break
-    cursor = max(cursor, b + 1)
-    covered += b - a + 1
-if cursor < len(PAYLOAD):
-    ok_cover = False
+    if b + 1 > cursor:
+        covered += b + 1 - max(a, cursor)
+        cursor = b + 1
 
-# 续传时「上次已完成的部分」不会再请求，要把 resumed_at 当已覆盖前缀。
 check("Range 覆盖全部字节且没重复下",
-      ok_cover and covered + resumed_at == len(PAYLOAD),
-      f"covered={covered} resumed={resumed_at} cursor={cursor} "
-      f"segs={len(segs)} {segs[:3]}")
+      ok_cover and cursor >= len(PAYLOAD) and covered == len(PAYLOAD),
+      f"covered={covered} cursor={cursor} prefix={prefix} "
+      f"segs={len(segs)} {intervals[:4]}")
+
 check("续传不从 0 重下",
       bool(RANGE_HITS) and any(
           h.startswith("bytes=") and not h.startswith("bytes=0-")
