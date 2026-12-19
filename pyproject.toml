@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ggufmm"
-version = "0.3.8"
+version = "0.3.9"
 description = "GGUF 模型管理器：消费静态 catalog.json，三级下钻 TUI，断点续传下载"
 requires-python = ">=3.11"
 dependencies = []

@@ -4,5 +4,5 @@
 本包不含任何 HuggingFace 爬取逻辑。
 """
 
-__version__ = "0.3.8"
+__version__ = "0.3.9"
 __all__ = ["__version__"]

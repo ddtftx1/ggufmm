@@ -38,16 +38,21 @@ KIND_RAW = "raw"
 
 #: 量化分组展示顺序：先 GGUF 主流量化，再非 GGUF，最后未知
 _QUANT_ORDER = [
-    "IQ1_S", "IQ1_M",
-    "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M",
+    # 极低 bit（1～2 bit）
+    "Q1_0", "IQ1_S", "IQ1_M", "TQ1_0",
+    "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ2_M", "TQ2_0",
+    "Q2_0", "MXFP4", "MXFP4_MOE", "NVFP4",
+    # 3～4 bit
     "IQ3_XXS", "IQ3_XS", "IQ3_S", "IQ3_M",
     "IQ4_XS", "IQ4_NL",
     "Q2_K", "Q2_K_S",
-    "Q3_K_S", "Q3_K_M", "Q3_K_L",
-    "Q4_0", "Q4_1", "Q4_K_S", "Q4_K_M",
-    "Q5_0", "Q5_1", "Q5_K_S", "Q5_K_M",
-    "Q6_K", "Q8_0",
-    "F16", "BF16", "F32",
+    "Q3_K_S", "Q3_K_M", "Q3_K_L", "Q3_K",
+    "Q4_0", "Q4_1", "Q4_K_S", "Q4_K_M", "Q4_K_L", "Q4_K",
+    # 5～8 bit
+    "Q5_0", "Q5_1", "Q5_K_S", "Q5_K_M", "Q5_K_L", "Q5_K",
+    "Q6_K", "Q6_K_L", "Q8_0", "Q8_1", "Q8_K",
+    # 浮点
+    "F16", "BF16", "FP16", "F8_E4M3", "FP8", "F32", "FP32",
 ]
 _QUANT_RANK = {q: i for i, q in enumerate(_QUANT_ORDER)}
 UNKNOWN_QUANT = "UNKNOWN"

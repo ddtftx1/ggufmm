@@ -150,6 +150,9 @@ class ProgressJob:
     tot_total: int = 0
     tot_unit: str = ""              # "" = 字节；"个模型" = 计数
     tot_name: str = "总进度"
+    tot_note: str = ""              # 总进度右侧的阶段说明（下载 40% · 解析 0%）
+    #: catalog.json 总字节数：下载 + 解析 用同一把尺（各处理 S 字节）
+    span: int = 0
 
     done: bool = False
     cancelled: bool = False
@@ -395,16 +398,31 @@ class App:
         phase = ev.get("phase") or pj.phase
         pj.phase = phase
         if phase == "download":
+            # 第 1 条：当前下载的 catalog.json（单项）
             pj.step = "正在拉取远程 catalog.json…"
             pj.cur_name = "当前下载"
             pj.cur_done = int(ev.get("done") or 0)
             pj.cur_total = int(ev.get("total") or 0)
             pj.cur_label = str(ev.get("label") or "catalog.json")
-            pj.tot_name = "总进度"
-            pj.tot_done = pj.cur_done
-            pj.tot_total = pj.cur_total
+            # 第 2 条：整段（下载 + 解析）的总进度。
+            # 两个阶段各自处理同一份 S 字节，所以总工作量 = 2S：
+            # 下载阶段算 [0, S)，解析阶段接着算 [S, 2S)。
+            if pj.cur_total > 0:
+                pj.span = pj.cur_total
+            s_total = pj.span
+            pj.tot_name = "总进度（下载→解析）"
             pj.tot_unit = ""
+            if s_total > 0:
+                pj.tot_done = min(pj.cur_done, s_total)
+                pj.tot_total = 2 * s_total
+                dpct = pj.tot_done * 100 // s_total
+                pj.tot_note = f"下载 {dpct}% · 解析未开始"
+            else:
+                pj.tot_done = 0
+                pj.tot_total = 0
+                pj.tot_note = ""
         else:
+            # 第 1 条：正在解析的那个模型（字节偏移 / 文件大小）
             pj.step = "正在解析并写入索引…"
             pj.cur_name = "当前解析的模型"
             pj.cur_label = str(ev.get("label") or "")
@@ -412,10 +430,23 @@ class App:
             off = int(ev.get("offset") or 0)
             pj.cur_done = off
             pj.cur_total = size
-            pj.tot_name = "总进度"
-            pj.tot_done = int(ev.get("done") or 0)
-            pj.tot_total = int(ev.get("total") or 0)
-            pj.tot_unit = "个模型"
+            # 已知道路的总字节数（下载阶段设的）优先；从缓存直接解析时用当前 size
+            if pj.span <= 0 and size > 0:
+                pj.span = size
+            s_total = pj.span or size
+            # 第 2 条：下载已完成 = 走过 S，解析按字节偏移推进
+            pj.tot_name = "总进度（下载→解析）"
+            pj.tot_unit = ""
+            if s_total > 0:
+                prow = min(max(off, 0), s_total)
+                pj.tot_done = s_total + prow
+                pj.tot_total = 2 * s_total
+                ppct = prow * 100 // s_total
+                pj.tot_note = f"下载 100% · 解析 {ppct}%"
+            else:
+                pj.tot_done = 0
+                pj.tot_total = 0
+                pj.tot_note = ""
 
     def _finish_catalog_refresh(self, pj: ProgressJob, fr: FetchResult) -> None:
         self.fetch = fr
@@ -828,6 +859,8 @@ class App:
         done, total = job.total_bytes()
         pj.tot_done, pj.tot_total = done, total
         pj.tot_name = f"总进度（共 {n} 个文件）"
+        pj.tot_unit = ""
+        pj.tot_note = ""
         if job.done:
             pj.done = True
             pj.cancelled = job.cancelled
@@ -1516,6 +1549,9 @@ def _draw_progress(stdscr: curses.window, h: int, w: int, app: App) -> None:
         r2 = pj.tot_ratio()
         if pj.tot_total <= 0:
             detail2 = f"{bar(0.0, bar_w)}   --  等待数据"
+        elif pj.tot_note:
+            detail2 = (f"{bar(r2, bar_w)} {int(r2 * 100):3d}%  "
+                       f"{pj.tot_note}")
         elif pj.tot_unit:
             detail2 = (f"{bar(r2, bar_w)} {int(r2 * 100):3d}%  "
                        f"{pj.tot_done} / {pj.tot_total} {pj.tot_unit}")

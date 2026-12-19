@@ -104,22 +104,41 @@ check("两条进度条都有名字", bool(pj.cur_name) and bool(pj.tot_name))
 app._apply_progress_event(pj, {"phase": "download", "done": 1 << 20,
                                "total": 8 << 20, "label": "catalog.json"})
 check("download → phase=download", pj.phase == "download", pj.phase)
-check("download → 当前 = 总量（拉取阶段）",
-      pj.cur_done == pj.tot_done and pj.cur_total == pj.tot_total)
+check("download → 当前项只算下载 1M/8M",
+      pj.cur_done == 1 << 20 and pj.cur_total == 8 << 20,
+      f"{pj.cur_done}/{pj.cur_total}")
+check("download → 总进度是整段 1M/16M（下载+解析）",
+      pj.tot_done == 1 << 20 and pj.tot_total == 16 << 20,
+      f"{pj.tot_done}/{pj.tot_total}")
+check("download → 两条条不是同一个",
+      (pj.cur_total != pj.tot_total) or (pj.cur_done != pj.tot_done))
+check("download → 总进度有阶段说明", "下载" in pj.tot_note, pj.tot_note)
 check("download → 提示拉取", "拉取" in pj.step, pj.step)
 check("download → 总进度单位是字节", pj.tot_unit == "", pj.tot_unit)
 
 app._apply_progress_event(pj, {"phase": "index", "done": 120,
-                               "total": 53865, "offset": 300,
-                               "size": 1000, "label": "a/q1"})
+                               "total": 53865, "offset": 3 << 20,
+                               "size": 8 << 20, "label": "a/q1"})
 check("index → phase=index", pj.phase == "index", pj.phase)
-check("index → 当前项字节 300/1000",
-      pj.cur_done == 300 and pj.cur_total == 1000)
-check("index → 总进度模型 120/53865",
-      pj.tot_done == 120 and pj.tot_total == 53865)
-check("index → 总进度单位『个模型』", pj.tot_unit == "个模型", pj.tot_unit)
+check("index → 当前项字节 3M/8M",
+      pj.cur_done == 3 << 20 and pj.cur_total == 8 << 20,
+      f"{pj.cur_done}/{pj.cur_total}")
+check("index → 总进度接着下载走 11M/16M",
+      pj.tot_done == 11 << 20 and pj.tot_total == 16 << 20,
+      f"{pj.tot_done}/{pj.tot_total}")
+check("index → 总进度单位仍是字节", pj.tot_unit == "", pj.tot_unit)
+check("index → 总进度阶段说明含解析", "解析" in pj.tot_note, pj.tot_note)
 check("index → 当前项显示模型名", pj.cur_label == "a/q1", pj.cur_label)
 check("index → 当前名字是『解析模型』", "解析" in pj.cur_name, pj.cur_name)
+
+# 从缓存直接解析（没经过下载阶段）：span 从事件 size 补上
+pj2 = app.open_progress("catalog")
+app._apply_progress_event(pj2, {"phase": "index", "done": 1, "total": 9,
+                                "offset": 500, "size": 1000, "label": "b/q2"})
+check("缓存直接解析 → span 取自 size", pj2.tot_total == 2000, str(pj2.tot_total))
+check("缓存直接解析 → 总进度 1500/2000",
+      pj2.tot_done == 1500 and pj2.tot_total == 2000,
+      f"{pj2.tot_done}/{pj2.tot_total}")
 
 
 # ---------------------------------------------------------------- D
@@ -395,8 +414,9 @@ class FakeStore:
             status("正在校验并建立本地索引…")
         for i in range(1, 6):
             if prog:
+                # 解析的就是同一份 400 字节文件：按字节偏移推进
                 prog({"phase": "index", "done": i, "total": 5,
-                      "offset": i * 10, "size": 60, "label": f"o/m{i}"})
+                      "offset": i * 80, "size": 400, "label": f"o/m{i}"})
             time.sleep(0.15)
         self.loaded.set()
         return FetchResult(Catalog(origin="remote"), "remote", 0.0, "来自远程发布")
@@ -424,8 +444,12 @@ pj = app.prog
 check("后台任务完成", pj is not None and pj.done is True, str(pj and pj.done))
 check("完成后 ok", pj is not None and pj.ok is True)
 check("两阶段都走过（进度有推进）", len(set(snapshots)) > 2, str(snapshots[:4]))
-check("总进度到 5/5", pj is not None and pj.tot_done == 5 and pj.tot_total == 5,
+# 下载 400 字节 + 解析 400 字节 = 整段工作量 800
+check("总进度走到整段 800/800",
+      pj is not None and pj.tot_done == 800 and pj.tot_total == 800,
       f"{pj and pj.tot_done}/{pj and pj.tot_total}")
+check("总进度已满", pj is not None and pj.tot_ratio() == 1.0,
+      str(pj and pj.tot_ratio()))
 check("phase 最终为 index", pj is not None and pj.phase == "index", str(pj and pj.phase))
 check("fetch 已换新", app.fetch is not None and app.fetch.origin == "remote")
 
