@@ -68,6 +68,12 @@ jobs:
 
       - name: 进度页
         run: python tests/test_progress.py
+
+      - name: 下载设置页
+        run: python tests/test_download_setup.py
+
+      - name: 取消立即生效 + 自动清理
+        run: python tests/test_cancel_fast.py
       - name: lmarun 参数合规
         run: python tests/test_lmarun_args.py
       - name: lmarun 进程不泄漏

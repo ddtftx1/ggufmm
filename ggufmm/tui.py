@@ -1,7 +1,7 @@
 """三级下钻 TUI（curses，零第三方依赖）。
 
 层级：families → models → quants → files
-  Enter  进入下一层 / 下载选中项
+  Enter  进入下一层 / 打开下载设置页
   ←/h    返回上一层
   ↑↓jk   移动
   g/G    首/尾
@@ -28,9 +28,9 @@ from typing import Callable
 from .catindex import IndexBuildCancelled
 from .catalog_store import CatalogError, CatalogStore, FetchResult
 from .config import Config
-from .download import (Downloader, DownloadTask, STATUS_CANCELLED,
-                       STATUS_FAILED, STATUS_PENDING, STATUS_SKIPPED,
-                       STATUS_VERIFIED)
+from .download import (Downloader, DownloadTask, download_url,
+                       STATUS_CANCELLED, STATUS_FAILED, STATUS_PENDING,
+                       STATUS_SKIPPED, STATUS_VERIFIED)
 from .logs import get_logger
 from .models import Catalog, CatalogFile, CatalogModel
 from .layout import index_for
@@ -58,7 +58,7 @@ HELP_TEXT = [
     ("ggufmm 帮助", ""),
     ("", ""),
     ("导航", ""),
-    ("  Enter", "进入下一层（文件层＝下载选中项）"),
+    ("  Enter", "进入下一层（文件层＝打开下载设置页）"),
     ("  ← / h / Backspace", "返回上一层"),
     ("  ↑ ↓ / k j", "上下移动"),
     ("  PgUp / PgDn", "翻页"),
@@ -71,7 +71,8 @@ HELP_TEXT = [
     ("  Space", "标记/取消标记（文件层多选）"),
     ("  a", "标记当前列表全部（文件层）"),
     ("  c", "清空标记"),
-    ("  d", "下载（有标记则批量，否则当前项）"),
+    ("  d", "打开下载设置页（有标记则批量）"),
+    ("  Esc（下载中）", "立即中断，并自动删除本次残留"),
     ("  r", "强制刷新 catalog（进入独立进度页）"),
     ("  s", "设置（更新索引 / 打开仓库与主页）"),
     ("  i", "查看当前项详情"),
@@ -115,6 +116,8 @@ class DownloadJob:
     done: bool = False
     cancelled: bool = False
     error: str = ""
+    #: 非空表示走自定义直链（只对单文件有意义）
+    custom_url: str = ""
 
     def total_bytes(self) -> tuple[int, int]:
         """聚合字节进度 (已下, 总量)。未开始的任务按文件声明大小计。"""
@@ -216,6 +219,12 @@ class App:
         self.pending_refresh = False
         self.show_help = False
         self.tick = 0
+        #: 下载设置页：文件层 Enter 先到这里，不立即下载
+        self.dl_setup = False
+        self.dl_sel = 0
+        self.dl_url = ""
+        self.dl_targets: list[tuple[str, CatalogFile]] = []
+
         #: 独立进度页：非 None 时就占满全屏（索引更新 / 下载）
         self.prog: ProgressJob | None = None
         self.prog_q: queue.Queue = queue.Queue()
@@ -223,6 +232,9 @@ class App:
         #: 进度事件入队节流状态
         self._prog_last = 0.0
         self._prog_stage = ""
+
+        #: 当前后台下载器（取消时用它掐断连接）
+        self._active_dl = None
 
         #: 取消下载后询问「是否删除残留」的中间态
         self.confirm_purge = False
@@ -395,6 +407,7 @@ class App:
         if pj.kind == "download" and self.job and not self.job.done:
             self.job.cancelled = True
             self.status = "正在中断下载…"
+            self._abort_active()
 
     def refresh_catalog(self) -> None:
         """手动更新索引：强制联网拉取，失败时保留当前视图。
@@ -592,7 +605,8 @@ class App:
             self.rebuild()
 
         elif self.level == LEVEL_FILES:
-            self.download_current()
+            # 不立即下载：先进下载设置页（默认源 / 自定义直链）
+            self.open_download_setup()
 
     def back(self) -> bool:
         """返回上一层。返回 False 表示已在顶层。"""
@@ -616,6 +630,59 @@ class App:
             return True
         return False
 
+    # ------------------------------------------------------ 下载设置页
+    def default_download_url(self, repo_id: str, f: CatalogFile) -> str:
+        """默认直链：与 Downloader 的 base_url 一致。"""
+        return download_url(repo_id, f.path)
+
+    def open_download_setup(self) -> None:
+        """文件层 Enter/单选 d 进入这里：选源之后才开始下载。"""
+        if self.job and not self.job.done:
+            self.status = "已有下载在进行中"
+            return
+        items = self.selected_files()
+        if not items:
+            self.status = "当前没有可下载的项（在文件层选择）"
+            return
+        pending = [(r, f) for r, f in items
+                   if not self.library.is_downloaded(r, f)]
+        if not pending:
+            self.status = f"{len(items)} 个文件都已在本地，无需下载"
+            return
+        self.dl_targets = pending
+        self.dl_sel = 0
+        self.dl_url = ""
+        self.dl_setup = True
+        self.status = "下载设置：Enter 开始，可改用自定义直链"
+
+    def close_download_setup(self) -> None:
+        self.dl_setup = False
+        self.dl_targets = []
+        self.dl_url = ""
+        self.dl_sel = 0
+        self.swallow = 1
+
+    def start_download_from_setup(self) -> None:
+        """设置页里按 Enter：校验选择后真正开始下载。"""
+        if not self.dl_targets:
+            self.close_download_setup()
+            return
+        url = ""
+        if self.dl_sel == 1:
+            url = self.dl_url.strip()
+            if not url:
+                self.status = ("自定义链接为空：输入直链，或切回「默认源」")
+                return
+            if not (url.startswith("http://") or url.startswith("https://")):
+                self.status = "自定义链接必须以 http:// 或 https:// 开头"
+                return
+            if len(self.dl_targets) > 1:
+                self.status = "自定义链接只能用于单文件（当前是批量多选）"
+                return
+        targets = list(self.dl_targets)
+        self.close_download_setup()
+        self.download_current(url=url, override=targets)
+
     # ---------------------------------------------------------- 下载
     def selected_files(self) -> list[tuple[str, CatalogFile]]:
         if self.marks and self.repo:
@@ -634,11 +701,12 @@ class App:
                 return [(self.repo, row.payload)]
         return []
 
-    def download_current(self) -> None:
+    def download_current(self, *, url: str = "",
+                         override: list[tuple[str, CatalogFile]] | None = None) -> None:
         if self.job and not self.job.done:
             self.status = "已有下载在进行中"
             return
-        items = self.selected_files()
+        items = list(override) if override else self.selected_files()
         if not items:
             self.status = "当前没有可下载的项（在文件层选择）"
             return
@@ -652,7 +720,7 @@ class App:
         skipped = len(items) - len(pending)
         items = pending
 
-        self.job = DownloadJob(items=items)
+        self.job = DownloadJob(items=items, custom_url=url)
         self.job.tasks = [DownloadTask(repo_id=r, file=f) for r, f in items]
 
         # 进入独立进度页：当前文件 / 总进度 两条进度条
@@ -660,6 +728,8 @@ class App:
         _d, _t = self.job.total_bytes()
         pj.tot_done, pj.tot_total = _d, _t
         note = f"开始下载 {len(items)} 个文件"
+        if url:
+            note += "（自定义直链）"
         if skipped:
             note += f"（跳过 {skipped} 个已存在）"
         self.status = note
@@ -697,6 +767,8 @@ class App:
 
     def _worker(self, job: DownloadJob) -> None:
         dl = Downloader(self.cfg, names=self.library.names)
+        # 供 request_cancel / cancel_progress 立即掐断在途连接
+        self._active_dl = dl
 
         def on_progress(task: DownloadTask) -> None:
             self.job_q.put(("progress", task))
@@ -707,7 +779,8 @@ class App:
                     break
                 job.current = i
                 task = dl.fetch(repo, f, progress=on_progress,
-                                cancel=lambda: job.cancelled)
+                                cancel=lambda: job.cancelled,
+                                url=job.custom_url or None)
                 job.tasks[i] = task
                 self.job_q.put(("task_done", task))
         except Exception as exc:  # 兜住，避免线程静默死掉
@@ -739,7 +812,7 @@ class App:
                 self._sync_download_progress()
 
                 if any(t.status == STATUS_CANCELLED for t in self.job.tasks):
-                    self.ask_purge()
+                    self.auto_purge_cancelled()
 
     def _job_summary(self) -> str:
         if not self.job:
@@ -776,17 +849,39 @@ class App:
             return
         self.job.cancelled = True
         self.status = "正在中断下载…"
+        # 立刻掐断 TCP：慢速链路下不掐就得等到当前块读完
+        self._abort_active()
 
-    def ask_purge(self) -> None:
-        """收集被取消的任务，进入「是否删除残留」确认态。"""
+    def _abort_active(self) -> None:
+        """立即掐断在途下载连接（Esc 不再等慢速网络把块读完）。"""
+        dl = self._active_dl
+        if dl is None:
+            return
+        try:
+            n = dl.abort()
+            if n:
+                log.info("已掐断 %d 个在途连接", n)
+        except Exception:
+            log.debug("abort 失败", exc_info=True)
+
+    def auto_purge_cancelled(self) -> None:
+        """用户主动按 Esc 取消：立即删掉本次所有残留，不再二次询问。
+
+        理由：会按 Esc 的人就是因为速度太慢想立刻止损，
+        再弹一个「删不删」只是多一道阻断，且残留本来就该清掉。
+        注意：只清 canceled 的任务，已 successful 的不动。
+        """
         if not self.job:
             return
         self.cancelled_tasks = [t for t in self.job.tasks
                                 if t.status == STATUS_CANCELLED]
         if not self.cancelled_tasks:
-            self.status = "没有需要清理的残留"
             return
-        self.confirm_purge = True
+        self.do_purge(True)
+
+    def ask_purge(self) -> None:
+        """保留的旧入口：现在等同于自动清理（不弹确认）。"""
+        self.auto_purge_cancelled()
 
     def do_purge(self, delete: bool) -> None:
         """按用户选择删除或保留 .part。"""
@@ -810,7 +905,11 @@ class App:
         self.confirm_purge = False
         self.cancelled_tasks = []
         self.library.invalidate()
-        self.status = f"已删除 {removed} 个残留文件（约 {human_size(freed)}）"
+        if removed:
+            self.status = (f"已中断并删除 {removed} 个残留"
+                           f"（释放 {human_size(freed)}）")
+        else:
+            self.status = "已中断下载（没有需要清理的残留）"
 
     # ------------------------------------------------------ 分类筛选
     def open_picker(self, kind: str) -> None:
@@ -919,6 +1018,14 @@ def draw(stdscr: curses.window, app: App) -> None:
             pass
         return
 
+    if getattr(app, "dl_setup", False):
+        _draw_download_setup(stdscr, h, w, app)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
     if app.confirm_purge:
         _draw_confirm_purge(stdscr, h, w, app)
         try:
@@ -1014,9 +1121,9 @@ def draw(stdscr: curses.window, app: App) -> None:
 
 def _key_hint(app: App) -> str:
     if app.job and not app.job.done:
-        return " 下载中…  Esc 中断下载  （中断后可选择删除残留）"
+        return " 下载中…  Esc 立即中断并清理本次残留"
     if app.level == LEVEL_FILES:
-        return " Enter下载 ←返回 Space标记 a全选 d下载 /搜索 s设置 ?帮助 q退出"
+        return " Enter下载设置 ←返回 Space标记 a全选 /搜索 s设置 ?帮助 q退出"
     tail = " f筛选 /搜索 d下载 s设置 ?帮助 q退出"
     if app.filter.capability or app.filter.arch or app.filter.openness:
         bits = []
@@ -1137,6 +1244,75 @@ def _draw_confirm_purge(stdscr: curses.window, h: int, w: int, app: App) -> None
          curses.A_REVERSE)
 
 
+def _draw_download_setup(stdscr: curses.window, h: int, w: int, app: App) -> None:
+    """下载设置页：先选源，再下载。"""
+    usable = w - 1
+    targets = app.dl_targets
+    n = len(targets)
+
+    _add(stdscr, 0, 0, pad("下载设置", usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+
+    y = 2
+    head = "待下载 %d 个文件" % n
+    if n == 1:
+        _repo, f = targets[0]
+        head = "待下载：%s  (%s)" % (f.file_name or f.path, human_size(f.size))
+    if y < h - 2:
+        _add(stdscr, y, 0, truncate(head, usable), usable, curses.A_BOLD)
+        y += 1
+    if n > 1 and y < h - 2:
+        sub = "%s 等 %d 个文件" % (targets[0][0], n)
+        _add(stdscr, y, 2, truncate(sub, usable - 2), usable - 2, curses.A_DIM)
+        y += 1
+    y += 1
+
+    default_url = ""
+    if targets:
+        default_url = app.default_download_url(*targets[0])
+
+    options = [
+        ("默认源", default_url or "（无）"),
+        ("自定义直链", app.dl_url or "（尚未输入，选中后用键盘输入）"),
+    ]
+    for i, (label, val) in enumerate(options):
+        if y >= h - 3:
+            break
+        selected = (i == app.dl_sel)
+        mark = ">> " if selected else "   "
+        left = mark + label
+        avail = max(4, usable - text_width(left) - 3)
+        line = two_col(left, truncate(val, avail), usable)
+        _add(stdscr, y, 0, pad(line, usable), usable,
+             curses.A_REVERSE if selected else curses.A_NORMAL)
+        y += 1
+
+    if app.dl_sel == 1:
+        y += 1
+        if y < h - 2:
+            _add(stdscr, y, 2, "直链：", usable - 2, curses.A_BOLD)
+            y += 1
+        if y < h - 2:
+            cursor = "_" if (app.tick // 4) % 2 == 0 else " "
+            _add(stdscr, y, 4, truncate(app.dl_url + cursor, max(4, usable - 6)),
+                 max(4, usable - 6), curses.A_UNDERLINE)
+            y += 1
+        if y < h - 2:
+            tip = ("支持 http/https 直链；不比对清单体积与 sha256，"
+                   "仍校验 GGUF 文件头")
+            _add(stdscr, y, 2, truncate(tip, usable - 2), usable - 2, curses.A_DIM)
+            y += 1
+
+    if app.status and y < h - 1:
+        _add(stdscr, h - 2, 0, pad(truncate(app.status, usable), usable),
+             usable, curses.A_DIM)
+
+    keys = " ↑↓选择  Enter开始  Esc返回"
+    if app.dl_sel == 1:
+        keys = " 输入直链  Backspace删除  Enter开始  Esc返回"
+    _add(stdscr, h - 1, 0, pad(keys, usable), usable, curses.A_REVERSE)
+
+
 def _draw_progress(stdscr: curses.window, h: int, w: int, app: App) -> None:
     """独立进度页：第 1 条当前项、第 2 条总进度。
 
@@ -1227,7 +1403,7 @@ def _draw_progress(stdscr: curses.window, h: int, w: int, app: App) -> None:
     elif pj.cancelled:
         keys = " 正在中断…（等待当前块结束）"
     else:
-        keys = " Esc 中断"
+        keys = " Esc 立即中断并清理残留"
     _add(stdscr, h - 1, 0, pad(keys, usable), usable, curses.A_REVERSE)
 
 
@@ -1355,6 +1531,23 @@ def _handle_key(app: App, ch: int) -> bool:
         app.swallow -= 1
         return True
     app.swallow = 0        # 来了实义键：立刻结束抑制
+    # ---- 下载设置页 ----
+    if getattr(app, "dl_setup", False):
+        if ch in (curses.KEY_UP, ord("k")):
+            app.dl_sel = max(0, app.dl_sel - 1)
+        elif ch in (curses.KEY_DOWN, ord("j")):
+            app.dl_sel = min(1, app.dl_sel + 1)
+        elif ch in (10, 13, curses.KEY_ENTER):
+            app.start_download_from_setup()
+        elif ch in (27, ord("q"), ord("Q")):
+            app.status = "已取消下载"
+            app.close_download_setup()
+        elif app.dl_sel == 1 and ch in (curses.KEY_BACKSPACE, 127, 8):
+            app.dl_url = app.dl_url[:-1]
+        elif app.dl_sel == 1 and 32 <= ch < 127:
+            app.dl_url = app.dl_url + chr(ch)
+        return True
+
     # ---- 独立进度页：Esc 中断，完成后任意键返回 ----
     if app.prog is not None:
         pj = app.prog
@@ -1544,7 +1737,9 @@ def _handle_key(app: App, ch: int) -> bool:
         return True
 
     if ch == ord("d"):
-        app.download_current()
+        # 单文件与批量都先进设置页：默认源对批量同样成立，
+        # 自定义直链只对单文件开放（在设置页里拦截）。
+        app.open_download_setup()
         return True
 
     if ch == ord("r"):

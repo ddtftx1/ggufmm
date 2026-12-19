@@ -110,6 +110,11 @@ class Downloader:
         #: 文件名索引，用来判定是否需要加 owner 前缀消歧
         self.names = names or NameIndex()
 
+    def abort(self) -> int:
+        """立即掐断正在下载的连接（TUI 按 Esc 时用）。"""
+        fn = getattr(self.http, "abort_all", None)
+        return fn() if callable(fn) else 0
+
     # ------------------------------------------------------------- 单文件判断
     def local_path(self, repo_id: str, file_path: str,
                    file_name: str = "", size: int = 0) -> Path | None:
@@ -150,8 +155,17 @@ class Downloader:
     def fetch(self, repo_id: str, f: CatalogFile, *,
               progress: Callable[[DownloadTask], None] | None = None,
               cancel: Callable[[], bool] | None = None,
-              purge_on_cancel: bool = False) -> DownloadTask:
-        task = DownloadTask(repo_id=repo_id, file=f, bytes_total=f.size)
+              purge_on_cancel: bool = False,
+              url: str | None = None) -> DownloadTask:
+        """下载单个文件。
+
+        url 非空表示走用户自定义直链：链接内容可能与清单不一致（换镜像、
+        换量化、别人分享的直链），因此不比对清单体积与 sha256，但仍然校验
+        GGUF 文件头；落盘名依旧按清单取，保证后续本地库能认出来。
+        """
+        custom = bool(url)
+        task = DownloadTask(repo_id=repo_id, file=f,
+                            bytes_total=0 if custom else f.size)
 
         def emit() -> None:
             if progress:
@@ -171,7 +185,7 @@ class Downloader:
             return task
 
         # 2. 磁盘预检
-        can, why_not = self.preflight(f)
+        can, why_not = (True, '') if custom else self.preflight(f)
         if not can:
             task.status = STATUS_FAILED
             task.detail = why_not
@@ -199,7 +213,7 @@ class Downloader:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp.parent.mkdir(parents=True, exist_ok=True)
 
-        url = download_url(repo_id, f.path, self.base_url)
+        src_url = url or download_url(repo_id, f.path, self.base_url)
         started = time.monotonic()
         last_tick = [started, 0]
 
@@ -217,9 +231,11 @@ class Downloader:
 
         # 4. 下载
         try:
-            log.info("下载 %s → %s（%s）", url, tmp.name, human_size(f.size))
-            self.http.download_file(url, tmp,
-                                    expected_size=f.size or None,
+            log.info("下载 %s → %s（%s）", src_url, tmp.name,
+                     human_size(f.size) if not custom else "自定义直链")
+            self.http.download_file(src_url, tmp,
+                                    expected_size=(None if custom else
+                                                    (f.size or None)),
                                     progress=on_bytes,
                                     cancel=cancel)
         except HttpError as exc:
@@ -255,8 +271,9 @@ class Downloader:
         emit()
 
         # 5. 校验（绝不跳过）
-        res = verify_file(tmp, expected_size=f.size,
-                          expected_sha256=f.sha256,
+        res = verify_file(tmp,
+                          expected_size=None if custom else f.size,
+                          expected_sha256="" if custom else f.sha256,
                           mode=self.verify_mode,
                           require_gguf=(f.kind == KIND_GGUF))
         if not res.ok:

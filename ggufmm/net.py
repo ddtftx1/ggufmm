@@ -14,6 +14,7 @@ import os
 import random
 import re
 import shutil
+import socket
 import time
 import urllib.error
 import urllib.request
@@ -97,6 +98,26 @@ class HttpClient:
         self.timeout = timeout
         self.max_retries = max_retries
         self._opener = urllib.request.build_opener()
+        #: 在途下载的底层 socket。abort_all() 直接掐断它。
+        #: 慢速链路下 resp.read(1MiB) 能阻塞几分钟，
+        #: 只靠 cancel 标志根本刹不住——用户按 Esc 就是为了不干等。
+        self._live: set = set()
+
+    def abort_all(self) -> int:
+        """立即关闭所有在途下载连接，返回掐断的数量。"""
+        closed = 0
+        for sock in list(self._live):
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            try:
+                sock.close()
+            except OSError:
+                pass
+            closed += 1
+        self._live.clear()
+        return closed
 
     # ---------------------------------------------------------------- 基础
     def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
@@ -224,9 +245,17 @@ class HttpClient:
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise HttpError(f"网络错误: {exc}（{url}）", None, url) from exc
 
+        sock = None
         with resp:
             status = getattr(resp, "status", 200)
             resp_headers = {k.lower(): v for k, v in resp.headers.items()}
+
+            try:
+                sock = resp.fp.raw._sock
+            except AttributeError:
+                sock = None
+            if sock is not None:
+                self._live.add(sock)
 
             total = expected_size or 0
             content_range = resp_headers.get("content-range", "")
@@ -246,19 +275,40 @@ class HttpClient:
             if progress:
                 progress(done, total)
 
-            with open(dest, mode) as fh:
-                while True:
-                    if cancel and cancel():
-                        fh.flush()
-                        raise HttpError("下载被取消", None, url)
-                    buf = resp.read(chunk)
-                    if not buf:
-                        break
-                    fh.write(buf)
-                    done += len(buf)
-                    if progress:
-                        progress(done, total)
-                fh.flush()
-                os.fsync(fh.fileno())
+            # read1 只做一次底层读就返回，不会为了凑满 chunk 一直阻塞。
+            # 配合 abort_all()，Esc 的响应从「整块读完」降到「一个数据包」。
+            reader = getattr(resp, "read1", None) or resp.read
+
+            try:
+                with open(dest, mode) as fh:
+                    while True:
+                        if cancel and cancel():
+                            fh.flush()
+                            raise HttpError("下载被取消", None, url)
+                        try:
+                            buf = reader(chunk)
+                        except (OSError, ValueError) as exc:
+                            if cancel and cancel():
+                                fh.flush()
+                                raise HttpError("下载被取消", None, url) from exc
+                            raise
+                        if not buf:
+                            # abort_all() 掐断连接后 read 返回空，看起来跟
+                            # 「正常读完」一模一样。必须再确认一次取消标志，
+                            # 否则残文件会被当成完整下载（自定义直链不校验
+                            # 体积，直接 moved 落盘）。
+                            if cancel and cancel():
+                                fh.flush()
+                                raise HttpError("下载被取消", None, url)
+                            break
+                        fh.write(buf)
+                        done += len(buf)
+                        if progress:
+                            progress(done, total)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+            finally:
+                if sock is not None:
+                    self._live.discard(sock)
 
         return done
