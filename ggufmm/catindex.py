@@ -22,7 +22,7 @@ import sqlite3
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .jsonstream import scan_catalog
 from .logs import get_logger
@@ -30,6 +30,14 @@ from .logs import get_logger
 log = get_logger("catindex")
 
 INDEX_SCHEMA = 1
+
+
+class IndexBuildCancelled(RuntimeError):
+    """进度回调主动要求中止建索引（TUI 里按 Esc）。"""
+
+
+#: 进度回调的节流间隔（秒）。53865 个模型若每次回调都重画会拖死终端。
+PROGRESS_INTERVAL = 0.1
 
 _SCHEMA_SQL = """
 CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
@@ -145,8 +153,19 @@ def _row_to_model(r: Any) -> ModelSummary:
     )
 
 
-def build_index(json_path: Path, index_path: Path) -> None:
-    """流式扫描 json，写一份临时 sqlite，完成后原子替换。"""
+def build_index(json_path: Path, index_path: Path, *,
+                progress: Callable[[dict], None] | None = None) -> None:
+    """流式扫描 json，写一份临时 sqlite，完成后原子替换。
+
+    progress 收到的字典：
+      stage  : "prepare" | "index" | "finalize" | "done"
+      done   : 已处理模型数
+      total  : 模型总数（来自 meta.stats.models，可能为 0）
+      offset : 当前模型在 json 里的起始字节
+      size   : json 总字节数
+      label  : 当前模型的 repo_id
+    回调抛 IndexBuildCancelled 即中止（临时库会被删掉，旧索引不受影响）。
+    """
     json_path = Path(json_path)
     index_path = Path(index_path)
     index_path.parent.mkdir(parents=True, exist_ok=True)
@@ -176,6 +195,32 @@ def build_index(json_path: Path, index_path: Path) -> None:
         fid = 0
         mid = 0
 
+        size_total = int(st.st_size)
+        total_models = 0
+        last_report = [0.0]
+
+        last_stage = [""]
+
+        def report(stage: str, done: int, offset: int = 0,
+                   label: str = "", force: bool = False) -> None:
+            if progress is None:
+                return
+            now = time.monotonic()
+            # 阶段切换必须立刻上报（否则 prepare→index 的首个事件会被节流吞掉）
+            if stage != last_stage[0]:
+                last_stage[0] = stage
+                last_report[0] = now
+                force = True
+            # index 阶段每次都报：开销远小于一次 json 解码，
+            # 进度页需要连续的「当前模型」；重绘频率由 TUI 主循环控制。
+            if not force and stage != "index" \
+                    and (now - last_report[0]) < PROGRESS_INTERVAL:
+                return
+            last_report[0] = now
+            progress({"stage": stage, "done": int(done),
+                      "total": int(total_models), "offset": int(offset),
+                      "size": size_total, "label": label})
+
         def flush_files() -> None:
             nonlocal frows
             if frows:
@@ -201,7 +246,7 @@ def build_index(json_path: Path, index_path: Path) -> None:
             cur_family = None
 
         def emit(ev: Any) -> None:
-            nonlocal fid, mid, cur_family
+            nonlocal fid, mid, cur_family, total_models
             kind, a, b = ev
             if kind == "family":
                 fid += 1
@@ -210,6 +255,7 @@ def build_index(json_path: Path, index_path: Path) -> None:
                                   total_size=0, caps=set())
             elif kind == "model":
                 obj = a
+                start_offset = int(b or 0)
                 files = obj.get("files") or []
                 n_gguf = 0
                 total = 0
@@ -250,18 +296,25 @@ def build_index(json_path: Path, index_path: Path) -> None:
                     if cap:
                         cur_family["caps"].add(cap)
                 mid += 1
+                report("index", mid, start_offset, str(obj.get("repo_id") or ""))
                 if len(frows) >= 50000:
                     flush_models()
             elif kind == "family_end":
                 close_family()
             elif kind == "meta":
                 meta[str(a)] = b
+                if a == "stats" and isinstance(b, dict):
+                    try:
+                        total_models = int(b.get("models") or 0)
+                    except (TypeError, ValueError):
+                        total_models = 0
 
         with open(json_path, "rb") as fh:
             try:
                 mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             except ValueError as exc:
                 raise IndexBuildError("catalog 文件为空：%s" % json_path) from exc
+            report("prepare", 0, 0, "", force=True)
             try:
                 scan_catalog(mm, emit)
             except (ValueError, KeyError, IndexError) as exc:
@@ -269,6 +322,7 @@ def build_index(json_path: Path, index_path: Path) -> None:
             finally:
                 mm.close()
 
+        report("finalize", mid, size_total, "", force=True)
         flush_models()
         close_family()
         if fams:
@@ -297,6 +351,7 @@ def build_index(json_path: Path, index_path: Path) -> None:
             pass
         raise
     con.close()
+    report("done", mid, size_total, "", force=True)
     os.replace(tmp, index_path)
     log.info("索引已建：%s（%d 模型，%.1fs）", index_path.name, mid, time.time() - t0)
 
@@ -769,7 +824,8 @@ def is_fresh(json_path: Path, index_path: Path) -> bool:
         return False
 
 
-def open_or_build(json_path: Path, index_path: Path) -> CatalogIndex:
+def open_or_build(json_path: Path, index_path: Path, *,
+                  progress: Callable[[dict], None] | None = None) -> CatalogIndex:
     """索引新鲜就直接开；否则流式重建。"""
     json_path = Path(json_path)
     index_path = Path(index_path)
@@ -778,7 +834,7 @@ def open_or_build(json_path: Path, index_path: Path) -> CatalogIndex:
             return CatalogIndex.open(index_path, json_path)
         except sqlite3.Error as exc:
             log.warning("索引打不开（%s），重建：%s", exc, index_path.name)
-    build_index(json_path, index_path)
+    build_index(json_path, index_path, progress=progress)
     return CatalogIndex.open(index_path, json_path)
 
 
@@ -908,11 +964,12 @@ def _index_path_of(json_path: Path) -> Path:
 
 
 def load_indexed_catalog(json_path: Path, *, origin: str = "cache",
-                         index_path: Path | None = None) -> IndexedCatalog:
+                         index_path: Path | None = None,
+                         progress: Callable[[dict], None] | None = None) -> IndexedCatalog:
     """打开（必要时重建）索引，并包成 IndexedCatalog。"""
     json_path = Path(json_path)
     index_path = Path(index_path) if index_path else _index_path_of(json_path)
-    idx = open_or_build(json_path, index_path)
+    idx = open_or_build(json_path, index_path, progress=progress)
     meta = idx.meta
     schema = meta.get("schema")
     if schema is not None:

@@ -65,6 +65,9 @@ jobs:
         run: python tests/test_taxonomy.py
       - name: 超大 catalog 兼容测试
         run: python tests/test_bigcatalog.py
+
+      - name: 进度页
+        run: python tests/test_progress.py
       - name: lmarun 参数合规
         run: python tests/test_lmarun_args.py
       - name: lmarun 进程不泄漏

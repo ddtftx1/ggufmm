@@ -20,10 +20,12 @@ from __future__ import annotations
 import curses
 import queue
 import threading
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
+from .catindex import IndexBuildCancelled
 from .catalog_store import CatalogError, CatalogStore, FetchResult
 from .config import Config
 from .download import (Downloader, DownloadTask, STATUS_CANCELLED,
@@ -70,7 +72,7 @@ HELP_TEXT = [
     ("  a", "标记当前列表全部（文件层）"),
     ("  c", "清空标记"),
     ("  d", "下载（有标记则批量，否则当前项）"),
-    ("  r", "强制刷新 catalog"),
+    ("  r", "强制刷新 catalog（进入独立进度页）"),
     ("  s", "设置（更新索引 / 打开仓库与主页）"),
     ("  i", "查看当前项详情"),
     ("", ""),
@@ -113,6 +115,56 @@ class DownloadJob:
     done: bool = False
     cancelled: bool = False
     error: str = ""
+
+    def total_bytes(self) -> tuple[int, int]:
+        """聚合字节进度 (已下, 总量)。未开始的任务按文件声明大小计。"""
+        done = 0
+        total = 0
+        for t in self.tasks:
+            full = t.bytes_total or (t.file.size or 0)
+            total += full
+            done += min(t.bytes_done, full) if full else t.bytes_done
+        return done, total
+
+
+@dataclass(slots=True)
+class ProgressJob:
+    """独立进度页的后台任务：索引更新 / 下载 共用同一套双进度条。"""
+    kind: str = "catalog"           # catalog | download
+    phase: str = ""                 # download | index
+    title: str = "正在更新索引"
+    step: str = "准备中…"            # 阶段说明（拉取/解析/收尾）
+    #: 第一条：当前项
+    cur_done: int = 0
+    cur_total: int = 0
+    cur_label: str = ""
+    cur_speed: float = 0.0
+    cur_name: str = "当前项"
+    #: 第二条：总进度
+    tot_done: int = 0
+    tot_total: int = 0
+    tot_unit: str = ""              # "" = 字节；"个模型" = 计数
+    tot_name: str = "总进度"
+
+    done: bool = False
+    cancelled: bool = False
+    ok: bool = False
+    message: str = ""
+    #: 起始时刻（monotonic），用于显示已用时间
+    started: float = field(default_factory=time.monotonic)
+
+    def elapsed(self) -> float:
+        return max(0.0, time.monotonic() - self.started)
+
+    def cur_ratio(self) -> float:
+        if self.cur_total <= 0:
+            return 0.0
+        return min(1.0, max(0.0, self.cur_done / self.cur_total))
+
+    def tot_ratio(self) -> float:
+        if self.tot_total <= 0:
+            return 0.0
+        return min(1.0, max(0.0, self.tot_done / self.tot_total))
 
 
 class App:
@@ -164,6 +216,14 @@ class App:
         self.pending_refresh = False
         self.show_help = False
         self.tick = 0
+        #: 独立进度页：非 None 时就占满全屏（索引更新 / 下载）
+        self.prog: ProgressJob | None = None
+        self.prog_q: queue.Queue = queue.Queue()
+        self.prog_thread: threading.Thread | None = None
+        #: 进度事件入队节流状态
+        self._prog_last = 0.0
+        self._prog_stage = ""
+
         #: 取消下载后询问「是否删除残留」的中间态
         self.confirm_purge = False
         #: 记住被取消的任务，供清理确认使用
@@ -184,6 +244,157 @@ class App:
         except CatalogError as exc:
             self.fatal = str(exc)
             self.status = "catalog 加载失败"
+
+    # ---------------------------------------------------- 独立进度页
+    def open_progress(self, kind: str, title: str = "") -> ProgressJob:
+        """建立并显示独立进度页。"""
+        if kind == "download":
+            pj = ProgressJob(kind="download", phase="download",
+                             title=title or "正在下载",
+                             cur_name="当前文件", tot_name="总进度",
+                             step="排队中…")
+        else:
+            pj = ProgressJob(kind="catalog", phase="download",
+                             title=title or "正在更新索引",
+                             cur_name="当前下载", tot_name="总进度",
+                             step="正在拉取远程 catalog…")
+        self.prog = pj
+        return pj
+
+    def close_progress(self) -> None:
+        self.prog = None
+        self.prog_q = queue.Queue()
+
+    def start_catalog_refresh(self) -> None:
+        """把「强制刷新 catalog」扔到后台线程，界面留在进度页。"""
+        if self.offline:
+            self.status = "离线模式（--offline），未发起索引更新"
+            return
+        if self.prog_thread is not None and self.prog_thread.is_alive():
+            self.status = "已有索引更新在进行中"
+            return
+
+        pj = self.open_progress("catalog")
+
+        def on_status(msg: str) -> None:
+            self.prog_q.put(("status", msg))
+
+        def on_progress(ev: dict) -> None:
+            if pj.cancelled:
+                raise IndexBuildCancelled("用户中断索引更新")
+            # 入队节流：实测 30000 模型 / 18.4s ≈ 1631 事件/秒，
+            # 全塞队列会白白吃掉主循环时间；进度条 8 帧/秒足够。
+            now = time.monotonic()
+            stage = ev.get("stage") or ""
+            if stage != self._prog_stage or stage in ("done", "finalize"):
+                self._prog_stage = stage
+                self._prog_last = 0.0
+            if now - self._prog_last < 0.12:
+                return
+            self._prog_last = now
+            self.prog_q.put(("progress", ev))
+
+        def worker() -> None:
+            try:
+                fr = self.store.load(force_refresh=True, offline=False,
+                                     on_status=on_status,
+                                     on_progress=on_progress)
+            except IndexBuildCancelled:
+                self.prog_q.put(("cancelled", None))
+                return
+            except CatalogError as exc:
+                self.prog_q.put(("error", str(exc)))
+                return
+            except Exception as exc:          # 兜住，别让线程静默死
+                log.exception("索引更新线程异常")
+                self.prog_q.put(("error", str(exc)))
+                return
+            self.prog_q.put(("fetch", fr))
+
+        self.prog_thread = threading.Thread(target=worker, daemon=True)
+        self.prog_thread.start()
+
+    def drain_progress(self) -> None:
+        """把后台进度事件合入 self.prog。"""
+        pj = self.prog
+        while True:
+            try:
+                kind, payload = self.prog_q.get_nowait()
+            except queue.Empty:
+                return
+            if pj is None:
+                continue                     # 页面已关，丢弃
+            if kind == "status":
+                pj.step = str(payload)
+            elif kind == "progress":
+                self._apply_progress_event(pj, payload)
+            elif kind == "fetch":
+                self._finish_catalog_refresh(pj, payload)
+            elif kind == "cancelled":
+                pj.done = True
+                pj.cancelled = True
+                pj.ok = False
+                pj.step = "已中断索引更新"
+                pj.message = "已中断；索引未改动（临时库已丢弃）"
+            elif kind == "error":
+                pj.done = True
+                pj.ok = False
+                pj.step = "索引更新失败"
+                pj.message = f"索引更新失败：{payload}"
+
+    def _apply_progress_event(self, pj: ProgressJob, ev: dict) -> None:
+        phase = ev.get("phase") or pj.phase
+        pj.phase = phase
+        if phase == "download":
+            pj.step = "正在拉取远程 catalog.json…"
+            pj.cur_name = "当前下载"
+            pj.cur_done = int(ev.get("done") or 0)
+            pj.cur_total = int(ev.get("total") or 0)
+            pj.cur_label = str(ev.get("label") or "catalog.json")
+            pj.tot_name = "总进度"
+            pj.tot_done = pj.cur_done
+            pj.tot_total = pj.cur_total
+            pj.tot_unit = ""
+        else:
+            pj.step = "正在解析并写入索引…"
+            pj.cur_name = "当前解析的模型"
+            pj.cur_label = str(ev.get("label") or "")
+            size = int(ev.get("size") or 0)
+            off = int(ev.get("offset") or 0)
+            pj.cur_done = off
+            pj.cur_total = size
+            pj.tot_name = "总进度"
+            pj.tot_done = int(ev.get("done") or 0)
+            pj.tot_total = int(ev.get("total") or 0)
+            pj.tot_unit = "个模型"
+
+    def _finish_catalog_refresh(self, pj: ProgressJob, fr: FetchResult) -> None:
+        self.fetch = fr
+        self.library.names = index_for(fr.catalog)
+        self.library.invalidate()
+        self.fatal = ""
+        self.rebuild()
+        pj.done = True
+        pj.ok = fr.origin == "remote"
+        if fr.origin == "remote":
+            pj.step = "索引已更新"
+            self.status = f"索引已更新 · {fr.detail}"
+        else:
+            pj.step = "更新未成功"
+            self.status = f"更新未成功，仍用{fr.origin_label} · {fr.detail}"
+        pj.message = self.status
+
+    def cancel_progress(self) -> None:
+        """进度页按 Esc：中断后台任务。"""
+        pj = self.prog
+        if pj is None or pj.done:
+            return
+        pj.cancelled = True
+        pj.step = "正在中断…"
+        # 下载也走同一套取消：worker 在下一个 chunk 退出
+        if pj.kind == "download" and self.job and not self.job.done:
+            self.job.cancelled = True
+            self.status = "正在中断下载…"
 
     def refresh_catalog(self) -> None:
         """手动更新索引：强制联网拉取，失败时保留当前视图。
@@ -221,8 +432,9 @@ class App:
             return
         kind, _label, arg = items[self.settings_cursor]
         if kind == "refresh":
-            # 不在按键处理里直接联网：主循环会先重画「正在更新」再阻塞调用。
+            # 主循环看到 pending_refresh 就起重后台任务并切到独立进度页
             self.pending_refresh = True
+            self.show_settings = False
             self.status = "正在更新索引…"
         elif kind == "link":
             _ok, msg = open_url(arg)
@@ -442,6 +654,11 @@ class App:
 
         self.job = DownloadJob(items=items)
         self.job.tasks = [DownloadTask(repo_id=r, file=f) for r, f in items]
+
+        # 进入独立进度页：当前文件 / 总进度 两条进度条
+        pj = self.open_progress("download", f"正在下载 {len(items)} 个文件")
+        _d, _t = self.job.total_bytes()
+        pj.tot_done, pj.tot_total = _d, _t
         note = f"开始下载 {len(items)} 个文件"
         if skipped:
             note += f"（跳过 {skipped} 个已存在）"
@@ -450,6 +667,33 @@ class App:
         self.job_thread = threading.Thread(target=self._worker, args=(self.job,),
                                            daemon=True)
         self.job_thread.start()
+
+    def _sync_download_progress(self) -> None:
+        """把 DownloadJob 的状态投影到独立进度页的两条进度条上。"""
+        pj = self.prog
+        job = self.job
+        if pj is None or job is None or pj.kind != "download":
+            return
+        pj.phase = "download"
+        n = len(job.tasks)
+        cur = job.current
+        task = job.tasks[cur] if 0 <= cur < n else None
+        if task is not None:
+            pj.cur_name = f"当前文件 [{cur + 1}/{n}]"
+            pj.cur_label = task.display_name
+            pj.cur_done = task.bytes_done
+            pj.cur_total = task.bytes_total or task.file.size or 0
+            pj.cur_speed = task.speed_bps
+            pj.step = task.detail or "下载中…"
+        done, total = job.total_bytes()
+        pj.tot_done, pj.tot_total = done, total
+        pj.tot_name = f"总进度（共 {n} 个文件）"
+        if job.done:
+            pj.done = True
+            pj.cancelled = job.cancelled
+            pj.ok = not job.error and not job.cancelled
+            pj.step = self._job_summary()
+            pj.message = pj.step
 
     def _worker(self, job: DownloadJob) -> None:
         dl = Downloader(self.cfg, names=self.library.names)
@@ -483,6 +727,7 @@ class App:
                 idx = self.job.current
                 if 0 <= idx < len(self.job.tasks):
                     self.job.tasks[idx] = payload
+                self._sync_download_progress()
             elif kind == "job_done" and self.job:
                 # 下载完可能新增了文件，让本地索引下次重建
                 self.library.invalidate()
@@ -491,6 +736,8 @@ class App:
 
                 # 有被取消的任务 → 主动弹清理确认，
                 # 不能等用户按键才问，否则界面就卡在「下载结束」不动了
+                self._sync_download_progress()
+
                 if any(t.status == STATUS_CANCELLED for t in self.job.tasks):
                     self.ask_purge()
 
@@ -635,13 +882,20 @@ def _add(stdscr: curses.window, y: int, x: int, text: str, maxw: int,
          attr: int = 0) -> None:
     """安全写入。
 
-    curses 在「最后一行的最后一列」写入会返回 ERR（终端的自动换行机制），
-    因此所有贴边绘制都必须留 1 列，并且忽略 ERR 而不是让整帧崩掉。
+    两个坑（都踩过）：
+      1. curses 在「最后一行的最后一列」写入会返回 ERR（终端自动换行机制），
+         所以所有贴边绘制都留 1 列，并忽略 ERR 而不是让整帧崩掉。
+      2. `addnstr(y, x, s, n)` 的 n 在 UTF-8 终端里按 **字节** 计，不是宽度：
+         `█` 占 3 字节、中文占 3 字节，传 maxw 会在第 maxw/3 个字符处
+         被硬切开（进度条只剩 1/3 就是这么来的）。
+         因此这里先按显示宽度截断，再把 n 给成字节长度，让 curses 不再截。
     """
     if maxw <= 0 or not text:
         return
+    if text_width(text) > maxw:
+        text = truncate(text, maxw)
     try:
-        stdscr.addnstr(y, x, text, maxw, attr)
+        stdscr.addnstr(y, x, text, len(text.encode("utf-8")), attr)
     except curses.error:
         pass
 
@@ -651,6 +905,14 @@ def draw(stdscr: curses.window, app: App) -> None:
     h, w = stdscr.getmaxyx()
     if h < 8 or w < 24:
         _draw_too_small(stdscr, h, w)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
+    if app.prog is not None:
+        _draw_progress(stdscr, h, w, app)
         try:
             stdscr.refresh()
         except curses.error:
@@ -875,6 +1137,100 @@ def _draw_confirm_purge(stdscr: curses.window, h: int, w: int, app: App) -> None
          curses.A_REVERSE)
 
 
+def _draw_progress(stdscr: curses.window, h: int, w: int, app: App) -> None:
+    """独立进度页：第 1 条当前项、第 2 条总进度。
+
+    布局（h>=12 才有完整版，窄屏只画两条进度条）：
+      y0   标题（反白）
+      y2   阶段说明 + 已用时间
+      y4   当前项名称
+      y5   ████░░░░  xx%   已/总  速度
+      y7   总进度名称
+      y8   ████░░░░  xx%   已/总
+      ...  结果提示（完成后）
+      h-1  按键提示（反白）
+    """
+    pj = app.prog
+    if pj is None:
+        return
+    usable = w - 1
+    spin = spinner(app.tick)
+
+    head = pj.title + ("  ·  {}".format(spin) if not pj.done else "")
+    _add(stdscr, 0, 0, pad(head, usable), usable, curses.A_BOLD | curses.A_REVERSE)
+
+    y = 2
+    if h <= 8:
+        # 极窄：只保证两条进度条
+        y = 1
+    if y < h - 1:
+        el = int(pj.elapsed())
+        stamp = f"{el // 60:d}:{el % 60:02d}" if el >= 60 else f"{el}s"
+        _add(stdscr, y, 0, two_col(pj.step or "", f"已用 {stamp}", usable),
+             usable, curses.A_DIM)
+        y += 1
+
+    bar_w = max(10, min(usable - 30, 46))
+
+    # ---- 第 1 条：当前项 ----
+    for _ in range(1):
+        y += 1
+        if y >= h - 1:
+            break
+        label = pj.cur_name
+        if pj.cur_label:
+            label = f"{label}：{pj.cur_label}"
+        _add(stdscr, y, 0, truncate(label, usable), usable, curses.A_BOLD)
+        y += 1
+        if y >= h - 1:
+            break
+        r1 = pj.cur_ratio()
+        if pj.cur_total <= 0:
+            detail1 = f"{bar(0.0, bar_w)}   --  等待数据"
+        elif pj.tot_unit:
+            detail1 = (f"{bar(r1, bar_w)} {int(r1 * 100):3d}%  "
+                       f"{human_size(pj.cur_done)}/{human_size(pj.cur_total)}")
+        else:
+            sp = f"  {human_speed(pj.cur_speed)}" if pj.cur_speed else ""
+            detail1 = (f"{bar(r1, bar_w)} {int(r1 * 100):3d}%  "
+                       f"{human_size(pj.cur_done)}/{human_size(pj.cur_total)}{sp}")
+        _add(stdscr, y, 0, truncate(detail1, usable), usable)
+
+    # ---- 第 2 条：总进度 ----
+    y += 2
+    if y < h - 1:
+        _add(stdscr, y, 0, truncate(pj.tot_name or "总进度", usable), usable,
+             curses.A_BOLD)
+        y += 1
+    if y < h - 1:
+        r2 = pj.tot_ratio()
+        if pj.tot_total <= 0:
+            detail2 = f"{bar(0.0, bar_w)}   --  等待数据"
+        elif pj.tot_unit:
+            detail2 = (f"{bar(r2, bar_w)} {int(r2 * 100):3d}%  "
+                       f"{pj.tot_done} / {pj.tot_total} {pj.tot_unit}")
+        else:
+            detail2 = (f"{bar(r2, bar_w)} {int(r2 * 100):3d}%  "
+                       f"{human_size(pj.tot_done)}/{human_size(pj.tot_total)}")
+        _add(stdscr, y, 0, truncate(detail2, usable), usable)
+        y += 1
+
+    # ---- 结果 / 说明 ----
+    if pj.done and pj.message and y + 1 < h - 1:
+        y += 1
+        attr = curses.A_BOLD if pj.ok else curses.A_NORMAL
+        _add(stdscr, y, 0, truncate(pj.message, usable), usable, attr)
+
+    # ---- 底栏 ----
+    if pj.done:
+        keys = " 按任意键返回"
+    elif pj.cancelled:
+        keys = " 正在中断…（等待当前块结束）"
+    else:
+        keys = " Esc 中断"
+    _add(stdscr, h - 1, 0, pad(keys, usable), usable, curses.A_REVERSE)
+
+
 def _draw_picker(stdscr: curses.window, h: int, w: int, app: App) -> None:
     """分类筛选菜单。"""
     usable = w - 1
@@ -999,6 +1355,17 @@ def _handle_key(app: App, ch: int) -> bool:
         app.swallow -= 1
         return True
     app.swallow = 0        # 来了实义键：立刻结束抑制
+    # ---- 独立进度页：Esc 中断，完成后任意键返回 ----
+    if app.prog is not None:
+        pj = app.prog
+        if not pj.done:
+            if ch in (27, ord("q"), ord("Q")):
+                app.cancel_progress()
+            return True
+        app.close_progress()
+        # 被取消的下载还要弹「是否删除残留」
+        return True
+
     # ---- 残留清理确认态 ----
     if app.confirm_purge:
         if ch in (ord("y"), ord("Y")):
@@ -1181,7 +1548,7 @@ def _handle_key(app: App, ch: int) -> bool:
         return True
 
     if ch == ord("r"):
-        # 强制刷新也走主循环的 pending_refresh：先重画再阻塞联网。
+        # 只置位：主循环下一帧会起后台线程并切到独立进度页。
         app.pending_refresh = True
         app.status = "正在刷新 catalog…"
         return True
@@ -1206,13 +1573,14 @@ def _main(stdscr: curses.window, app: App) -> int:
 
     while True:
         app.drain_queue()
+        app.drain_progress()
         app.tick += 1
         draw(stdscr, app)
 
         if app.pending_refresh:
-            # 先把「正在更新」画出来再阻塞联网，否则界面看着像卡死。
+            # 起后台线程 + 切到独立进度页（主循环继续转，界面不会卡死）
             app.pending_refresh = False
-            app.refresh_catalog()
+            app.start_catalog_refresh()
             continue
 
         try:

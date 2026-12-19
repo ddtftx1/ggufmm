@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import catindex
+from .catindex import IndexBuildCancelled
 from .config import SEED_CATALOG_PATH, Config
 from .logs import get_logger
 from .models import Catalog
@@ -85,13 +86,22 @@ def _quarantine(path: Path, reason: str) -> None:
 
 
 def load_catalog_file(path: Path, *, origin: str = "cache",
-                      status: Callable[[str], None] | None = None):
+                      status: Callable[[str], None] | None = None,
+                      progress: Callable[[dict], None] | None = None):
     """小文件全量解析；大文件走 SQLite 索引（惰性视图）。"""
     path = Path(path)
     if catindex.is_large(path, LARGE_CATALOG_BYTES):
         if catindex.index_needs_build(path) and status:
             status("正在建立超大索引的本地索引（首次需几十秒）…")
-        return catindex.load_indexed_catalog(path, origin=origin)
+
+        def on_index(ev: dict) -> None:
+            if progress:
+                ev = dict(ev)
+                ev["phase"] = "index"
+                progress(ev)
+
+        return catindex.load_indexed_catalog(path, origin=origin,
+                                            progress=on_index)
     return Catalog.from_json(_read_json(path), origin=origin)
 
 
@@ -103,7 +113,8 @@ class CatalogStore:
     # ------------------------------------------------------------ 对外入口
     def load(self, *, force_refresh: bool = False,
              offline: bool = False,
-             on_status: Callable[[str], None] | None = None) -> FetchResult:
+             on_status: Callable[[str], None] | None = None,
+             on_progress: Callable[[dict], None] | None = None) -> FetchResult:
         """按三级兜底取 catalog。
 
         force_refresh=True 时跳过 TTL 检查（但仍保留缓存）。
@@ -116,6 +127,11 @@ class CatalogStore:
                 except Exception:
                     log.debug("状态回调异常", exc_info=True)
 
+        def progress(ev: dict) -> None:
+            """进度事件（dict）。下载阶段 phase=download，建索引阶段 phase=index。"""
+            if on_progress:
+                on_progress(ev)
+
         cache = self.cfg.catalog_path
         age = _age_days(cache)
 
@@ -123,7 +139,8 @@ class CatalogStore:
         if cache.exists() and not force_refresh:
             if age <= self.cfg.cache_ttl_days:
                 try:
-                    cat = load_catalog_file(cache, origin="cache", status=status)
+                    cat = load_catalog_file(cache, origin="cache", status=status,
+                                            progress=progress)
                     status(f"使用本地缓存（{age:.1f} 天前）")
                     return FetchResult(cat, "cache", age,
                                        f"缓存 {age:.1f} 天，未超过 {self.cfg.cache_ttl_days:g} 天")
@@ -137,7 +154,7 @@ class CatalogStore:
         if not offline:
             status("正在拉取远程 catalog…")
             try:
-                cat = self._fetch_remote(status=status)
+                cat = self._fetch_remote(status=status, progress=progress)
                 status("远程 catalog 已更新")
                 return FetchResult(cat, "remote", 0.0, "来自远程发布")
             except (HttpError, ValueError, json.JSONDecodeError, OSError) as exc:
@@ -146,7 +163,8 @@ class CatalogStore:
                 # 远程失败 → 退回过期缓存（关键：不清空）
                 if cache.exists():
                     try:
-                        cat = load_catalog_file(cache, origin="cache", status=status)
+                        cat = load_catalog_file(cache, origin="cache", status=status,
+                                                progress=progress)
                         return FetchResult(
                             cat, "cache", age,
                             f"远程不可用，沿用 {age:.1f} 天前的缓存（{exc}）"
@@ -160,12 +178,14 @@ class CatalogStore:
         return self._load_seed()
 
     # ------------------------------------------------------------ 远程
-    def _fetch_remote(self, status: Callable[[str], None] | None = None):
+    def _fetch_remote(self, status: Callable[[str], None] | None = None,
+                      progress: Callable[[dict], None] | None = None):
         url = self.cfg.catalog_url
         log.info("GET %s", url)
         streamer = getattr(self.http, "download_file", None)
         if callable(streamer):
-            cat, size = self._fetch_remote_stream(url, status=status)
+            cat, size = self._fetch_remote_stream(url, status=status,
+                                                  progress=progress)
         else:
             # 测试/自定义 http 只实现了 get_bytes：保留旧路径
             body = self.http.get_bytes(url, limit=MAX_CATALOG_BYTES)
@@ -193,19 +213,32 @@ class CatalogStore:
         return cat
 
     def _fetch_remote_stream(self, url: str,
-                             status: Callable[[str], None] | None = None):
+                             status: Callable[[str], None] | None = None,
+                             progress: Callable[[dict], None] | None = None):
         """流式下载到 .part，完整后再验证/建索引并原子换入。"""
         part = self.cfg.catalog_path.with_name(self.cfg.catalog_path.name + ".part")
 
         def on_progress(done: int, total: int) -> None:
+            # 每 1MiB 一个事件：进度页需要连续数据，主循环自己会节流重绘
+            if progress:
+                progress({"phase": "download", "done": done, "total": total,
+                          "label": "catalog.json"})
             if status and total and done and done % (16 << 20) < (1 << 20):
                 try:
                     status(f"正在拉取远程 catalog… {done * 100 // total}%")
                 except Exception:
                     pass
 
+        def on_index(ev: dict) -> None:
+            if progress:
+                ev = dict(ev)
+                ev["phase"] = "index"
+                progress(ev)
+
         try:
             self.http.download_file(url, part, progress=on_progress)
+        except IndexBuildCancelled:
+            raise                       # 用户取消：直接透给上层，别当网络错误
         except HttpError:
             raise
         except Exception as exc:  # 保底：把未知错误也归到 HttpError
@@ -220,7 +253,7 @@ class CatalogStore:
                     status("正在校验并建立本地索引…")
                 part_idx = catindex._index_path_of(part)
                 if not catindex.is_fresh(part, part_idx):
-                    catindex.build_index(part, part_idx)
+                    catindex.build_index(part, part_idx, progress=on_index)
                 # 先把 json 换入，再把索引换入（中途崩溃 → 索引 stale → 自动重建）
                 os.replace(part, self.cfg.catalog_path)
                 os.replace(part_idx, catindex._index_path_of(self.cfg.catalog_path))
