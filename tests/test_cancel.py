@@ -59,6 +59,10 @@ CHUNK = 256 * 1024
 REPO = "test/repo"
 FPATH = "Q4_K_M/cancel-me.gguf"
 RANGE_HITS: list[str] = []
+#: 当前测试的 .incomplete 目录（cancel_after 用它算已下字节）
+_INCOMING: list[Path] = [Path(tempfile.mkdtemp())]
+#: 服务器已发出的字节（每个请求一个计数器）
+_SERVED: list[int] = []
 
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -73,6 +77,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             RANGE_HITS.append(rng)
         total = len(PAYLOAD)
         start, end = 0, total - 1
+        _SERVED.append(0)
         if rng and rng.startswith("bytes="):
             spec = rng.split("=", 1)[1].split(",")[0].strip()
             try:
@@ -97,6 +102,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         try:
             while pos <= end:
                 stop = min(pos + CHUNK, end + 1)
+                _SERVED[-1] += stop - pos
                 self.wfile.write(PAYLOAD[pos:stop])
                 self.wfile.flush()
                 pos = stop
@@ -117,6 +123,8 @@ BASE = f"http://127.0.0.1:{port}"
 
 
 def make_cfg(tmp: Path, retries: int = 2) -> Config:
+    _INCOMING[0] = tmp / "models" / ".incomplete"
+    _SERVED.clear()
     return Config(
         model_dir=tmp / "models",
         cache_dir=tmp / "cache",
@@ -130,19 +138,31 @@ def cf(path: str = FPATH, kind: str = "gguf", size: int = len(PAYLOAD)) -> Catal
     return CatalogFile(path, name, size, kind, "Q4_K_M", "Q4_K_M", "")
 
 
-def cancel_after(n_times: int, delay: float = 0.35):
-    """过一段时间后取消，保证已下了一部分。
+def cancel_after(n_times: int, delay: float = 0.35, after_bytes: int = 0):
+    """下到一定字节数后取消，保证残留里真有数据。
 
     为什么不按回调次数：32 连接并行时，cancel() 在每轮读开头就被调，
     次数计数会在真正下到数据之前就用完，结果一块都没下。
-    按时间触发才能稳定地「下一半再取消」。
+
+    为什么不按时间：CI 机器很快，16MB 一瞬就下完，时间过了也没东西可取消。
+    按「已下字节数」触发才与机器快慢无关。
+
+    after_bytes 为 0 时取总长的 1/8（至少 1 MiB）。
     """
-    state = {"tripped": False, "t0": time.monotonic()}
+    need = after_bytes or max(1 << 20, len(PAYLOAD) // 8)
+    state = {"tripped": False, "last": 0, "t0": time.monotonic()}
 
     def fn() -> bool:
         if state["tripped"]:
             return True
-        if time.monotonic() - state["t0"] >= delay:
+        # 看服务器已经发出多少：分段并行时文件里有空洞，
+        # st_size 反映不了真实进度；服务器侧计数才准。
+        done = sum(_SERVED)
+        if done >= need:
+            state["tripped"] = True
+            return True
+        # 兜底：彻底下不动时别挂死（比如服务器异常）
+        if time.monotonic() - state["t0"] > 30:
             state["tripped"] = True
             return True
         return False
