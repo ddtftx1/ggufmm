@@ -326,6 +326,26 @@ ggufmm            # 或 ggufmm tui
 
 ---
 
+## 下载连接数：固定 32
+
+模型动辄几十 GB，单连接太慢。现在每个文件拉 **32 条连接并行**：
+
+* 按 Range 把文件切成小块丢进队列，**谁下完谁抢下一块**（不均分，避免慢连接拖全队）
+* 写盘用 `pwrite` 按偏移写，中间有空洞也没关系
+* 进度记在 `<文件>.state`，取消或断网后下次接着下
+* 小文件（< 4 MiB）或服务器不支持 Range 时，自动退回单连接
+
+**连接数不可配置**：`net.CONNECTIONS = 32` 是写死的常量。
+旧版的 `max_concurrent` 实际从未被下载器使用，已删除。
+
+### 索引下载残留会自动清理
+
+之前更新索引中途取消会留下 `catalog.json.part`，下次进度页把它当成「已下好的字节」，
+看起来像一进页就突然下了几十 MB。现在取消或失败后会直接清掉
+`.part` / `.part.state` / `.part.tmp`；超过 64 MiB 的坏档不再改名留档，直接删。
+
+---
+
 ## 下载设置页
 
 文件层按 `Enter`（或 `d`）不会立刻下载，而是先进入设置页选源：
@@ -501,9 +521,10 @@ cache_dir = "~/.cache/ggufmm"
 
 catalog_url = "https://github.com/ddtftx1/gguf-catalog/releases/latest/download/catalog.json"
 cache_ttl_days = 7
-max_concurrent = 1
+
 verify_mode = "quick"        # quick | strict
 
+# 连接数固定 32，不提供配置项（见下方「下载连接数」）
 http_timeout = 30
 max_retries = 3
 user_agent = "ggufmm/0.2 (+llama.cpp; termux)"

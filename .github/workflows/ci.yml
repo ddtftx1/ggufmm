@@ -75,6 +75,9 @@ jobs:
       - name: 索引来源设置页
         run: python tests/test_index_setup.py
 
+      - name: 32 连接并行与索引残留清理
+        run: python tests/test_parallel.py
+
       - name: 取消立即生效 + 自动清理
         run: python tests/test_cancel_fast.py
       - name: lmarun 参数合规

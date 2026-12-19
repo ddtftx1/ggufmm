@@ -29,7 +29,7 @@ from .catindex import IndexBuildCancelled
 from .config import SEED_CATALOG_PATH, Config
 from .logs import get_logger
 from .models import Catalog
-from .net import HttpClient, HttpError, atomic_write_bytes
+from .net import HttpClient, HttpError, atomic_write_bytes, human_size
 
 log = get_logger("catalog")
 
@@ -74,8 +74,28 @@ def _read_json(path: Path) -> dict:
     return json.loads(raw.decode("utf-8"))
 
 
+#: 坏档留存的上限：超过就直接删，不让几百 MB 的废文件堆满缓存。
+QUARANTINE_KEEP_BYTES = 64 << 20
+
+
 def _quarantine(path: Path, reason: str) -> None:
-    """把损坏的缓存改名留档，不直接删除。"""
+    """把损坏的缓存改名留档，不直接删除。
+
+    但很大的下载残片（几百 MB）留着没意义：占空间、没人看。
+    超过 QUARANTINE_KEEP_BYTES 就直接删。
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    if size > QUARANTINE_KEEP_BYTES:
+        try:
+            path.unlink()
+            log.warning("缓存损坏（%s），%d MB 太大不留档，已删除",
+                        reason, size >> 20)
+            return
+        except OSError as exc:
+            log.warning("删除大坏档失败：%s", exc)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     bad = path.with_name(f"{path.name}.bad-{stamp}")
     try:
@@ -83,6 +103,35 @@ def _quarantine(path: Path, reason: str) -> None:
         log.warning("缓存损坏（%s），已留档为 %s", reason, bad.name)
     except OSError as exc:
         log.warning("缓存损坏（%s），留档失败：%s", reason, exc)
+
+
+def catalog_part_path(cfg: Config) -> Path:
+    return cfg.catalog_path.with_name(cfg.catalog_path.name + ".part")
+
+
+def purge_catalog_partial(cfg: Config) -> tuple[int, int]:
+    """删掉 catalog 下载残留（.part / .part.state / .part.tmp）。
+
+    用于索引更新被取消或失败之后：否则下次进度页会把上次没下完的几十 MB 当成已下。
+    返回 (删除文件数, 释放字节数)。
+    """
+    part = catalog_part_path(cfg)
+    count = 0
+    freed = 0
+    for p in (part,
+              part.with_name(part.name + ".state"),
+              part.with_name(part.name + ".tmp")):
+        try:
+            if p.exists():
+                freed += p.stat().st_size
+                p.unlink()
+                count += 1
+        except OSError as exc:
+            log.debug("删除残留失败 %s：%s", p, exc)
+    if count:
+        log.info("已清理 catalog 下载残留 %d 个（%s）",
+                 count, human_size(freed))
+    return count, freed
 
 
 def load_catalog_file(path: Path, *, origin: str = "cache",

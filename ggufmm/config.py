@@ -56,8 +56,8 @@ class Config:
     catalog_url: str = DEFAULT_CATALOG_URL
     #: 本地清单有效期（天）。未过期完全不联网。
     cache_ttl_days: float = 7.0
-    #: 同时进行的下载任务数
-    max_concurrent: int = 1
+    #: 连接数固定 32，不可配置（见 net.CONNECTIONS）。
+    #: 旧版的 max_concurrent 实际从未生效，已删除，以免误导。
     #: quick = magic + size；strict = 再加 sha256
     verify_mode: str = "quick"
 
@@ -157,7 +157,6 @@ def load_config(explicit_path: str | os.PathLike[str] | None = None,
     cfg = Config(
         catalog_url=str(raw.get("catalog_url") or DEFAULT_CATALOG_URL),
         cache_ttl_days=_as_float(raw.get("cache_ttl_days"), "cache_ttl_days", 7.0),
-        max_concurrent=_as_int(raw.get("max_concurrent"), "max_concurrent", 1),
         verify_mode=str(raw.get("verify_mode") or "quick").lower(),
         http_timeout=_as_float(raw.get("http_timeout"), "http_timeout", 30.0),
         max_retries=_as_int(raw.get("max_retries"), "max_retries", 3),
@@ -196,10 +195,6 @@ def load_config(explicit_path: str | os.PathLike[str] | None = None,
 
     if cfg.verify_mode not in ("quick", "strict"):
         cfg.verify_mode = "quick"
-    if cfg.max_concurrent < 1:
-        cfg.max_concurrent = 1
-    if cfg.max_concurrent > 8:
-        cfg.max_concurrent = 8
     if cfg.cache_ttl_days < 0:
         cfg.cache_ttl_days = 0.0
 
@@ -222,9 +217,6 @@ catalog_url = "https://github.com/ddtftx1/gguf-catalog/releases/latest/download/
 
 # 清单有效期（天）。未过期时启动完全不联网。
 cache_ttl_days = 7
-
-# 同时下载的文件数。手机建议 1。
-max_concurrent = 1
 
 # quick（magic + 大小）| strict（额外全量 sha256）
 verify_mode = "quick"

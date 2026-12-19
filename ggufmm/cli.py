@@ -661,7 +661,7 @@ def cmd_config(args, cfg: Config) -> int:
     print(f"cache_dir        {cfg.cache_dir}")
     print(f"catalog_url      {cfg.catalog_url}")
     print(f"cache_ttl_days   {cfg.cache_ttl_days:g}")
-    print(f"max_concurrent   {cfg.max_concurrent}")
+    print("connections      32（固定，不可配置）")
     print(f"verify_mode      {cfg.verify_mode}")
     print(f"http_timeout     {cfg.http_timeout:g}s")
     print(f"user_agent       {cfg.user_agent}")

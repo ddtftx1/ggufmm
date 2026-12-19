@@ -71,28 +71,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
         rng = self.headers.get("Range")
         if rng:
             RANGE_HITS.append(rng)
-        start = 0
-        if rng and rng.startswith("bytes="):
-            try:
-                start = int(rng.split("=", 1)[1].split("-")[0])
-            except (IndexError, ValueError):
-                start = 0
-
         total = len(PAYLOAD)
-        status = 206 if start else 200
+        start, end = 0, total - 1
+        if rng and rng.startswith("bytes="):
+            spec = rng.split("=", 1)[1].split(",")[0].strip()
+            try:
+                a, b = spec.split("-", 1)
+                start = int(a) if a else 0
+                end = int(b) if b else total - 1
+            except ValueError:
+                start, end = 0, total - 1
+            start = max(0, min(start, total - 1))
+            end = max(start, min(end, total - 1))
+
+        length = end - start + 1
+        status = 206 if rng else 200
         self.send_response(status)
-        self.send_header("Content-Length", str(total - start))
+        self.send_header("Content-Length", str(length))
         self.send_header("Accept-Ranges", "bytes")
         if status == 206:
-            self.send_header("Content-Range", f"bytes {start}-{total-1}/{total}")
+            self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
         self.end_headers()
 
         pos = start
         try:
-            while pos < total:
-                self.wfile.write(PAYLOAD[pos:pos + CHUNK])
+            while pos <= end:
+                stop = min(pos + CHUNK, end + 1)
+                self.wfile.write(PAYLOAD[pos:stop])
                 self.wfile.flush()
-                pos += CHUNK
+                pos = stop
                 time.sleep(0.004)     # 适当放慢，确保取消发生在中途
         except (BrokenPipeError, ConnectionResetError):
             pass
@@ -123,15 +130,19 @@ def cf(path: str = FPATH, kind: str = "gguf", size: int = len(PAYLOAD)) -> Catal
     return CatalogFile(path, name, size, kind, "Q4_K_M", "Q4_K_M", "")
 
 
-def cancel_after(n_times: int):
-    """前 n_times 次回调返回 False，之后永久 True（一旦触发就锁定）。"""
-    state = {"n": 0, "tripped": False}
+def cancel_after(n_times: int, delay: float = 0.35):
+    """过一段时间后取消，保证已下了一部分。
+
+    为什么不按回调次数：32 连接并行时，cancel() 在每轮读开头就被调，
+    次数计数会在真正下到数据之前就用完，结果一块都没下。
+    按时间触发才能稳定地「下一半再取消」。
+    """
+    state = {"tripped": False, "t0": time.monotonic()}
 
     def fn() -> bool:
         if state["tripped"]:
             return True
-        state["n"] += 1
-        if state["n"] > n_times:
+        if time.monotonic() - state["t0"] >= delay:
             state["tripped"] = True
             return True
         return False
@@ -265,12 +276,53 @@ task7a = dl7.fetch(REPO, cf(), cancel=cancel_after(3))
 check("第一次已取消", task7a.status == STATUS_CANCELLED, task7a.status)
 resumed_at = task7a.bytes_done
 
+# 只看续传那次的请求：第一次被取消的记录要先清掉
+RANGE_HITS.clear()
 task7b = dl7.fetch(REPO, cf())
 check("续传后成功", task7b.status == STATUS_VERIFIED, task7b.detail)
 check("续传用了 Range 头", bool(RANGE_HITS), str(RANGE_HITS[:3]))
-check("Range 起点等于已下字节",
-      bool(RANGE_HITS) and RANGE_HITS[0] == f"bytes={resumed_at}-",
-      f"{RANGE_HITS[:1]} 期望 bytes={resumed_at}-")
+
+# 分段并行下没有单连接时代的「起点 = 已下字节」那一条 Range：
+# 每块各自从自己的偏移继下。要验的是「不重不漏地覆盖全部字节」。
+def _ranges(hits, total):
+    out = []
+    for h in hits:
+        if not h.startswith("bytes="):
+            continue
+        a, _, b = h[len("bytes="):].partition("-")
+        try:
+            start = int(a)
+            end = int(b) if b else total - 1
+        except ValueError:
+            continue
+        out.append((start, min(end, total - 1)))
+    return out
+
+
+segs = sorted(_ranges(RANGE_HITS, len(PAYLOAD)))
+covered = 0
+# 续传的起点就是上次已下好的长度：它们不会再被请求
+cursor = resumed_at
+ok_cover = True
+for a, b in segs:
+    if a > cursor:          # 有洞没覆盖
+        ok_cover = False
+        break
+    cursor = max(cursor, b + 1)
+    covered += b - a + 1
+if cursor < len(PAYLOAD):
+    ok_cover = False
+
+# 续传时「上次已完成的部分」不会再请求，要把 resumed_at 当已覆盖前缀。
+check("Range 覆盖全部字节且没重复下",
+      ok_cover and covered + resumed_at == len(PAYLOAD),
+      f"covered={covered} resumed={resumed_at} cursor={cursor} "
+      f"segs={len(segs)} {segs[:3]}")
+check("续传不从 0 重下",
+      bool(RANGE_HITS) and any(
+          h.startswith("bytes=") and not h.startswith("bytes=0-")
+          for h in RANGE_HITS),
+      str(RANGE_HITS[:4]))
 
 final7 = cfg7.model_dir / Path(FPATH).name      # 平铺
 check("最终文件存在", final7.exists())

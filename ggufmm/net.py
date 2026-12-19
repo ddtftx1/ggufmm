@@ -15,6 +15,7 @@ import random
 import re
 import shutil
 import socket
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -30,6 +31,56 @@ RETRYABLE_STATUS = {408, 425, 429, 500, 502, 503, 504}
 MAX_BACKOFF = 45.0
 
 _CONTENT_RANGE_TOTAL = re.compile(r"/(\d+)\s*$")
+
+#: 单文件下载的连接数。**固定 32，不提供配置项**——模型动辄几十 GB，
+#: 连接越多越快，没有调小的理由；要做的是让 32 条连接自己抢段下。
+CONNECTIONS = 32
+
+#: 小于这个字节数就不分段：为几 KB 的文件发 33 个请求不值。
+MIN_SEGMENT = 4 << 20
+
+#: 分段进度文件后缀：<part>.state
+STATE_SUFFIX = ".state"
+
+
+def _state_path(dest: Path) -> Path:
+    return dest.with_name(dest.name + STATE_SUFFIX)
+
+
+def _pwrite_all(fd: int, data, offset: int) -> None:
+    """把 data 写到 fd 的 offset 处（pwrite 可能短写，循环补齐）。"""
+    mv = memoryview(data)
+    wrote = 0
+    while wrote < len(mv):
+        k = os.pwrite(fd, mv[wrote:], offset + wrote)
+        if k <= 0:
+            raise OSError("pwrite \u8fd4\u56de %d" % k)
+        wrote += k
+
+
+def _make_segments(total: int, prefix: int, connections: int) -> list:
+    """把 [prefix, total) 切成小块放进队列，谁下完谁抢下一块。
+
+    \u523b\u610f\u4e0d\u6309\u8fde\u63a5\u6570\u5747\u5206\uff1a\u5747\u5206\u4f1a\u628a\u5feb\u6162\u8fde\u63a5\u7ed1\u6b7b\uff0c\u6162\u7684\u90a3\u6761\u62d6\u4f4f\u5168\u961f\u3002
+    """
+    segs: list = []
+    if prefix > 0:
+        head = min(prefix, total)
+        segs.append([0, head, head])
+    pos = segs[-1][1] if segs else 0
+    rest = total - pos
+    if rest <= 0:
+        return segs
+
+    # \u6bcf\u6761\u5927\u7ea6 8 \u5757\uff1a\u5757\u592a\u5c0f\u8bf7\u6c42\u5934\u5f00\u9500\u5927\uff0c\u592a\u5927\u5c31\u4e0d\u80fd\u300c\u8c01\u5feb\u8c01\u591a\u5e72\u300d\u3002
+    n_blocks = max(1, min(connections * 8,
+                          (rest + MIN_SEGMENT - 1) // MIN_SEGMENT))
+    step = (rest + n_blocks - 1) // n_blocks
+    while pos < total:
+        end = min(total, pos + step)
+        segs.append([pos, end, 0])
+        pos = end
+    return segs
 
 
 class HttpError(RuntimeError):
@@ -89,6 +140,58 @@ class Response:
 
     def json(self) -> Any:
         return json.loads(self.body.decode("utf-8", "replace"))
+
+
+def _load_state(path: Path, url: str, total: int):
+    """读 <part>.state。不匹配（url / total 不同）或损坏则 None。"""
+    if not path.exists():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("url") != url or data.get("total") != total:
+        return None
+    raw = data.get("blocks")
+    if not isinstance(raw, list) or not raw:
+        return None
+    blocks = []
+    for item in raw:
+        try:
+            a, b, d = int(item[0]), int(item[1]), int(item[2])
+        except (TypeError, ValueError, IndexError):
+            return None
+        if a < 0 or b < a or d < 0:
+            return None
+        blocks.append([a, b, min(d, b - a)])
+    return blocks
+
+
+def _save_state(path: Path, url: str, total: int, blocks: list) -> None:
+    payload = {"version": 1, "url": url, "total": total,
+               "blocks": [[b[0], b[1], b[2]] for b in blocks]}
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError as exc:
+        log.debug("写分段状态失败：%s", exc)
+
+
+def segmented_progress(dest: Path) -> tuple[int, int] | None:
+    """读 <dest>.state 得 (已下, 总长)。没有状态文件返回 None。"""
+    st = _state_path(Path(dest))
+    if not st.exists():
+        return None
+    try:
+        data = json.loads(st.read_text(encoding="utf-8"))
+        blocks = data.get("blocks") or []
+        done = sum(int(b[2]) for b in blocks)
+        return done, int(data.get("total") or 0)
+    except (OSError, ValueError, TypeError, IndexError):
+        return None
 
 
 class HttpClient:
@@ -201,32 +304,270 @@ class HttpClient:
             raise HttpError(f"响应过大：{len(body)} > {limit}（{url}）", resp.status, url)
         return body
 
+    # ---------------------------------------------------- 分段并行（32 连接）
+    def _probe_total(self, url: str,
+                     expected_size: int | None = None
+                     ) -> tuple[int | None, bool]:
+        """探一次总长度与 Range 支持（GET Range: bytes=0-0）。
+
+        返回 (total, range_ok)。
+        """
+        req = urllib.request.Request(
+            url, headers=self._headers({"Range": "bytes=0-0"}))
+        try:
+            with self._opener.open(req, timeout=self.timeout) as resp:
+                status = getattr(resp, "status", 200)
+                hdrs = {k.lower(): v for k, v in resp.headers.items()}
+                if status == 206:
+                    m = _CONTENT_RANGE_TOTAL.search(
+                        hdrs.get("content-range", ""))
+                    total = int(m.group(1)) if m else expected_size
+                    return total, True
+                cl = hdrs.get("content-length", "")
+                total = int(cl) if cl.isdigit() else expected_size
+                return total, False
+        except urllib.error.HTTPError as exc:
+            if exc.code == 416:
+                return expected_size, False
+            raise HttpError(f"HTTP {exc.code}: {url}", exc.code, url) from exc
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            raise HttpError(f"网络错误: {exc}（{url}）", None, url) from exc
+
+    def _pull_block_once(self, url: str, dest: Path, block: list,
+                         chunk: int, stop: threading.Event,
+                         cancel: Callable[[], bool] | None,
+                         report: Callable[[], None]) -> None:
+        """拉一个块的剩余部分；异常直接抛给调用方重试。"""
+        start, end, _ = block
+        pos = start + block[2]
+        req = urllib.request.Request(
+            url, headers=self._headers(
+                {"Range": f"bytes={pos}-{end - 1}"}))
+        resp = self._opener.open(req, timeout=self.timeout)
+        with resp:
+            status = getattr(resp, "status", 200)
+            if status != 206:
+                raise HttpError(
+                    f"分段请求返回 {status}（服务器不支持 Range）: {url}",
+                    status, url)
+            sock = None
+            try:
+                sock = resp.fp.raw._sock
+            except AttributeError:
+                pass
+            if sock is not None:
+                self._live.add(sock)
+            reader = getattr(resp, "read1", None) or resp.read
+            fd = os.open(dest, os.O_RDWR | os.O_CREAT, 0o600)
+            try:
+                while pos < end:
+                    if stop.is_set() or (cancel and cancel()):
+                        return
+                    buf = reader(min(chunk, end - pos))
+                    if not buf:
+                        if stop.is_set() or (cancel and cancel()):
+                            return
+                        raise HttpError("连接提前断开，块未下完",
+                                        None, url)
+                    _pwrite_all(fd, buf, pos)
+                    pos += len(buf)
+                    block[2] = pos - start
+                    report()
+            finally:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                if sock is not None:
+                    self._live.discard(sock)
+
+    def _pull_block(self, url: str, dest: Path, block: list, chunk: int,
+                    stop: threading.Event,
+                    cancel: Callable[[], bool] | None,
+                    report: Callable[[], None]) -> None:
+        """把 block 剩余部分下完；可重试错误自动续下。"""
+        start, end, _ = block
+        attempts = 0
+        while block[2] < end - start:
+            if stop.is_set() or (cancel and cancel()):
+                return
+            try:
+                self._pull_block_once(url, dest, block, chunk, stop, cancel,
+                                      report)
+            except urllib.error.HTTPError as exc:
+                if stop.is_set() or (cancel and cancel()):
+                    return
+                if exc.code in RETRYABLE_STATUS and attempts < self.max_retries:
+                    attempts += 1
+                    time.sleep(min(2 ** attempts, MAX_BACKOFF)
+                               + random.uniform(0, 0.5))
+                    continue
+                raise HttpError(f"HTTP {exc.code}: {url}", exc.code, url) from exc
+            except (HttpError, OSError, TimeoutError) as exc:
+                if stop.is_set() or (cancel and cancel()):
+                    return
+                attempts += 1
+                if attempts > self.max_retries:
+                    if isinstance(exc, HttpError):
+                        raise
+                    raise HttpError(f"网络错误: {exc}（{url}）",
+                                    None, url) from exc
+                time.sleep(min(2 ** attempts, MAX_BACKOFF))
+
+    def _download_segmented(self, url: str, dest: Path, total: int, *,
+                            prefix: int = 0,
+                            progress: Callable[[int, int], None] | None = None,
+                            chunk: int = 1 << 20,
+                            cancel: Callable[[], bool] | None = None,
+                            connections: int = CONNECTIONS) -> int:
+        """32 条连接并行下：块队列抢领，谁快谁多干。
+
+        * 进度写 <dest>.state，中途退出下次接着下
+        * 写盘用 pwrite 按偏移写：文件里有空洞，不能拿 st_size 当进度
+        """
+        state = _state_path(dest)
+        blocks = _load_state(state, url, total)
+        if blocks is None:
+            blocks = _make_segments(total, prefix, connections)
+            _save_state(state, url, total, blocks)
+
+        lock = threading.Lock()
+        stop = threading.Event()
+        errors: list = []
+        cursor = [0]
+
+        def report() -> None:
+            if not progress:
+                return
+            with lock:
+                done = sum(b[2] for b in blocks)
+            progress(done, total)
+
+        def take():
+            with lock:
+                while cursor[0] < len(blocks):
+                    b = blocks[cursor[0]]
+                    cursor[0] += 1
+                    if b[2] < b[1] - b[0]:
+                        return b
+                return None
+
+        def worker() -> None:
+            try:
+                while not stop.is_set():
+                    if cancel and cancel():
+                        return
+                    b = take()
+                    if b is None:
+                        return
+                    self._pull_block(url, dest, b, chunk, stop, cancel, report)
+            except BaseException as exc:
+                with lock:
+                    errors.append(exc)
+                stop.set()
+                try:
+                    self.abort_all()
+                except Exception:
+                    pass
+
+        report()
+
+        threads: list = []
+        for _ in range(max(1, min(connections, len(blocks)))):
+            t = threading.Thread(target=worker, daemon=True)
+            threads.append(t)
+        for t in threads:
+            t.start()
+
+        # 主线程：每 0.25s 把块进度落盘，中途断电也能续
+        while any(t.is_alive() for t in threads):
+            with lock:
+                _save_state(state, url, total, blocks)
+            time.sleep(0.25)
+        for t in threads:
+            t.join()
+
+        with lock:
+            _save_state(state, url, total, blocks)
+            complete = all(b[2] >= b[1] - b[0] for b in blocks)
+
+        if errors:
+            raise errors[0]
+        if not complete:
+            raise HttpError("下载被取消", None, url)
+
+        state.unlink(missing_ok=True)
+        try:
+            fd = os.open(dest, os.O_RDWR)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError:
+            pass
+        if progress:
+            progress(total, total)
+        return total
+
     # ---------------------------------------------------------------- 下载
     def download_file(self, url: str, dest: Path, *,
                       expected_size: int | None = None,
                       progress: Callable[[int, int], None] | None = None,
                       chunk: int = 1 << 20,
-                      cancel: Callable[[], bool] | None = None) -> int:
-        """下载到 dest，支持断点续传。
+                      cancel: Callable[[], bool] | None = None,
+                      connections: int | None = None) -> int:
+        """下载到 dest：32 连接分段并行 + 断点续传。
+
+        连接数固定 CONNECTIONS=32（不可配置）；connections 参数仅供测试注入，
+        不从配置读。小文件或服务器不支持 Range 时退回单连接。
 
         关键约束：
           * dest 已存在则带 Range 续传，绝不覆盖已有字节
           * 服务端不支持 Range（返回 200）时从头写，但仍写同一文件
           * 任何失败都不删除 dest —— 留着下次续
+          * 有 <dest>.state 时文件大小不可信（分段写留空洞），进度看 state
         """
         dest = Path(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
+        nconn = CONNECTIONS if connections is None else connections
+        state = _state_path(dest)
+        resume_state = state.exists() and nconn > 1
 
-        have = dest.stat().st_size if dest.exists() else 0
-        if expected_size and have > expected_size:
-            log.warning("%s 已有 %d 字节超过预期 %d，截断重来", dest.name, have, expected_size)
-            dest.unlink(missing_ok=True)
-            have = 0
+        have = 0
+        if not resume_state:
+            have = dest.stat().st_size if dest.exists() else 0
+            if expected_size and have > expected_size:
+                log.warning("%s 已有 %d 字节超过预期 %d，截断重来", dest.name, have, expected_size)
+                dest.unlink(missing_ok=True)
+                have = 0
 
-        if expected_size and have == expected_size:
-            if progress:
-                progress(have, have)
-            return have
+            if expected_size and have == expected_size:
+                if progress:
+                    progress(have, have)
+                return have
+
+        # ---- 分段并行（32 连接）：大文件，或接着上次的分段状态续 ----
+        if nconn > 1 and (resume_state or expected_size is None
+                          or expected_size > MIN_SEGMENT):
+            total, range_ok = expected_size, True
+            if not resume_state or total is None:
+                try:
+                    total, range_ok = self._probe_total(url, expected_size)
+                except HttpError as exc:
+                    if resume_state:
+                        raise
+                    log.info("分段探测失败（%s），退回单连接：%s", exc, url)
+                    total, range_ok = None, False
+            if total and range_ok and (resume_state or total > MIN_SEGMENT):
+                return self._download_segmented(
+                    url, dest, total,
+                    prefix=0 if resume_state else have,
+                    progress=progress, chunk=chunk, cancel=cancel,
+                    connections=nconn)
+            if resume_state:
+                state.unlink(missing_ok=True)
+                dest.unlink(missing_ok=True)
+                have = 0
 
         headers = self._headers()
         if have:

@@ -26,7 +26,8 @@ from pathlib import Path
 from typing import Callable
 
 from .catindex import IndexBuildCancelled
-from .catalog_store import CatalogError, CatalogStore, FetchResult
+from .catalog_store import (CatalogError, CatalogStore, FetchResult,
+                            purge_catalog_partial)
 from .config import Config
 from .download import (Downloader, DownloadTask, download_url,
                        STATUS_CANCELLED, STATUS_FAILED, STATUS_PENDING,
@@ -362,12 +363,33 @@ class App:
                 pj.cancelled = True
                 pj.ok = False
                 pj.step = "已中断索引更新"
-                pj.message = "已中断；索引未改动（临时库已丢弃）"
+                # 就像 Esc 停模型下载一样：中断就把本次残留删干净，
+                # 否则下次进度页会把上次没下完的几十 MB 当成已下。
+                freed_msg = ""
+                try:
+                    n, freed = purge_catalog_partial(self.cfg)
+                    if n:
+                        freed_msg = f"，已清理残留 {human_size(freed)}"
+                except Exception:
+                    log.debug("清理 catalog 残留失败", exc_info=True)
+                pj.message = ("已中断；索引未改动（临时库已丢弃"
+                              + freed_msg + "）")
+                self.status = pj.message
             elif kind == "error":
                 pj.done = True
                 pj.ok = False
                 pj.step = "索引更新失败"
-                pj.message = f"索引更新失败：{payload}"
+                # 失败也不留半截文件：下次重拉就行，
+                # 否则那些残留会在下次被当成「已下好的字节」续上去。
+                freemsg = ""
+                try:
+                    n, freed = purge_catalog_partial(self.cfg)
+                    if n:
+                        freemsg = f"（已清理残留 {human_size(freed)}）"
+                except Exception:
+                    log.debug("清理 catalog 残留失败", exc_info=True)
+                pj.message = f"索引更新失败：{payload}{freemsg}"
+                self.status = pj.message
 
     def _apply_progress_event(self, pj: ProgressJob, ev: dict) -> None:
         phase = ev.get("phase") or pj.phase

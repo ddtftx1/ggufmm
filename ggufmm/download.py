@@ -20,7 +20,8 @@ from typing import Callable
 from .config import Config
 from .logs import get_logger
 from .models import KIND_GGUF, CatalogFile
-from .net import HttpClient, HttpError, disk_free_bytes, human_size
+from .net import (HttpClient, HttpError, disk_free_bytes, human_size,
+                  segmented_progress)
 from .layout import NameIndex, part_path, target_path
 from .paths import UnsafePathError, llama_server_hint
 from .verify import verify_file
@@ -241,6 +242,13 @@ class Downloader:
         except HttpError as exc:
             task.elapsed = time.monotonic() - started
             was_cancelled = (cancel is not None and cancel()) or "被取消" in str(exc)
+            # 分段并行下各块被掏断时，on_bytes 可能还没来得及上报，
+            # 从 .state 里把真实进度补回来（否则会显示「残留 0字节」）。
+            prog = segmented_progress(tmp)
+            if prog and prog[0] > task.bytes_done:
+                task.bytes_done = prog[0]
+                if prog[1]:
+                    task.bytes_total = prog[1]
 
             if was_cancelled:
                 if purge_on_cancel and tmp.exists():
@@ -253,6 +261,9 @@ class Downloader:
                         task.detail = f"已取消，但残留删除失败：{rm_err}"
                 else:
                     kept = human_size(tmp.stat().st_size) if tmp.exists() else ""
+                    prog = segmented_progress(tmp)
+                    if prog and prog[0] > (tmp.stat().st_size if tmp.exists() else 0):
+                        kept = human_size(prog[0])
                     task.detail = f"已取消，保留 .part（{kept}）可续传"
                 task.status = STATUS_CANCELLED
                 log.info("下载已取消：%s", task.detail)
@@ -267,7 +278,11 @@ class Downloader:
             return task
 
         task.elapsed = time.monotonic() - started
+        # 分段并行写文件会留空洞：st_size 不等于已完成字节。
+        # 下载函数返回时已保证 bytes_total 全部到位，直接取总数。
         task.bytes_done = tmp.stat().st_size if tmp.exists() else 0
+        if task.bytes_total:
+            task.bytes_done = max(task.bytes_done, task.bytes_total)
         emit()
 
         # 5. 校验（绝不跳过）
@@ -341,6 +356,10 @@ def purge_partial(cfg: Config, repo_id: str, f: CatalogFile) -> tuple[bool, str]
             continue
         if path.exists():
             try:
+                # 分段下载会留 <part>.state，必须一并删掉；
+                # 否则下次只凭 state 续传，而我们的字节已经没了。
+                state = path.with_name(path.name + ".state")
+                state.unlink(missing_ok=True)
                 size = path.stat().st_size
                 path.unlink()
                 removed.append(f"{path.name}（{human_size(size)}）")
