@@ -80,6 +80,9 @@ class CatalogFile:
     quant_label: str
     quant_raw: str
     sha256: str
+    #: 文件角色（catalog 2026-12 新增）：main / shard / denoiser / vae /
+    #: text_encoder / mmproj / codec / lora / ... 空串 = 旧 catalog 没这个字段
+    role: str = ""
 
     @property
     def is_gguf(self) -> bool:
@@ -95,6 +98,7 @@ class CatalogFile:
             quant_label=str(raw.get("quant_label") or UNKNOWN_QUANT),
             quant_raw=str(raw.get("quant_raw") or ""),
             sha256=str(raw.get("sha256") or ""),
+            role=str(raw.get("role") or ""),
         )
 
 
@@ -118,6 +122,42 @@ class CatalogModel:
     pipeline_tag: str = ""
     #: 家族元信息，仅命中白名单时存在
     series: dict[str, Any] = field(default_factory=dict)
+    #: 模型依赖（catalog 2026-12 新增）。空 dict = 旧 catalog 没这个字段。
+    #: 结构：required/provided/missing/complete/standalone/component_only/
+    #:       optional/optional_missing/base_model{repo_id,relation,hard}
+    deps: dict[str, Any] = field(default_factory=dict)
+
+    # ---- 依赖便捷属性（兼容旧 catalog：deps 为空时给保守默认）----
+    @property
+    def deps_known(self) -> bool:
+        """catalog 是否提供了 deps 字段。"""
+        return bool(self.deps)
+
+    @property
+    def standalone(self) -> bool:
+        """能否独立运行。不知道时为 True（不吓过头）。"""
+        if not self.deps:
+            return True
+        return bool(self.deps.get("standalone", True))
+
+    @property
+    def component_only(self) -> bool:
+        if not self.deps:
+            return False
+        return bool(self.deps.get("component_only", False))
+
+    def missing_slots(self) -> tuple[str, ...]:
+        return tuple(str(x) for x in (self.deps.get("missing") or ()))
+
+    def required_slots(self) -> tuple[str, ...]:
+        return tuple(str(x) for x in (self.deps.get("required") or ()))
+
+    def base_model(self) -> dict[str, Any]:
+        bm = self.deps.get("base_model")
+        return dict(bm) if isinstance(bm, dict) else {}
+
+    def files_of_role(self, role: str) -> tuple[CatalogFile, ...]:
+        return tuple(f for f in self.files if f.role == role)
 
     @property
     def repo_name(self) -> str:
@@ -156,6 +196,7 @@ class CatalogModel:
             openness=str(raw.get("openness") or OPEN_UNKNOWN),
             pipeline_tag=str(raw.get("pipeline_tag") or ""),
             series=dict(raw.get("series") or {}),
+            deps=dict(raw.get("deps") or {}),
         )
 
 
@@ -205,6 +246,9 @@ class Catalog:
     #: 结构：{"kinds": {...}, "architectures": {...}, "openness": {...}}
     #: 旧版 catalog 没有这个字段，此时为空 dict，查询层会回落到遍历。
     taxonomy_index: dict[str, Any] = field(default_factory=dict)
+    #: 依赖索引（catalog 2026-12 新增）：{"roles": {...}, "kinds": {...}}
+    #: 旧版 catalog 没有这个字段，此时为空 dict。
+    dependency_index: dict[str, Any] = field(default_factory=dict)
 
     # ---------- 查询 ----------
     def iter_models(self) -> Iterator[tuple[CatalogFamily, CatalogModel]]:
@@ -283,4 +327,5 @@ class Catalog:
             origin=origin,
             endpoint=str(raw.get("endpoint") or ""),
             taxonomy_index=dict(raw.get("taxonomy_index") or {}),
+            dependency_index=dict(raw.get("dependency_index") or {}),
         )

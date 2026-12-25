@@ -29,7 +29,7 @@ from .logs import get_logger
 
 log = get_logger("catindex")
 
-INDEX_SCHEMA = 1
+INDEX_SCHEMA = 2
 
 
 class IndexBuildCancelled(RuntimeError):
@@ -67,7 +67,8 @@ CREATE TABLE models(
     n_files INTEGER NOT NULL DEFAULT 0,
     n_quants INTEGER NOT NULL DEFAULT 0,
     n_gguf INTEGER NOT NULL DEFAULT 0,
-    total_size INTEGER NOT NULL DEFAULT 0
+    total_size INTEGER NOT NULL DEFAULT 0,
+    deps TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE files(
     model_id INTEGER NOT NULL,
@@ -77,7 +78,8 @@ CREATE TABLE files(
     kind TEXT NOT NULL DEFAULT '',
     quant_label TEXT NOT NULL DEFAULT 'UNKNOWN',
     quant_raw TEXT NOT NULL DEFAULT '',
-    sha256 TEXT NOT NULL DEFAULT ''
+    sha256 TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -121,11 +123,12 @@ class ModelSummary:
     n_quants: int
     n_gguf: int
     total_size: int
+    deps: dict
 
 
 _MODEL_COLS = ("id,family_id,repo_id,downloads,likes,last_modified,sha,"
-               "capability,arch,openness,pipeline_tag,series,n_files,"
-               "n_quants,n_gguf,total_size")
+               "capability,arch,openness,series,n_files,"
+               "n_quants,n_gguf,total_size,pipeline_tag,deps")
 
 
 def _load_series(raw: Any) -> dict:
@@ -140,16 +143,31 @@ def _load_series(raw: Any) -> dict:
     return out if isinstance(out, dict) else {}
 
 
+def _load_deps(raw: Any) -> dict:
+    """deps 列是 JSON 文本；空串/坏数据一律 {}（旧索引没有这列）。"""
+    text = raw
+    if not text:
+        return {}
+    if isinstance(text, dict):
+        return text
+    try:
+        out = json.loads(text)
+    except (TypeError, ValueError):
+        return {}
+    return out if isinstance(out, dict) else {}
+
+
 def _row_to_model(r: Any) -> ModelSummary:
     arch = tuple(a for a in str(r[8] or "").split(",") if a)
     return ModelSummary(
         id=int(r[0]), family_id=int(r[1]), repo_id=str(r[2]),
         downloads=int(r[3]), likes=int(r[4]), last_modified=str(r[5]),
         sha=str(r[6]), capability=str(r[7]), arch=arch,
-        openness=str(r[9]), pipeline_tag=str(r[10]),
-        series=_load_series(r[11]),
-        n_files=int(r[12]), n_quants=int(r[13]), n_gguf=int(r[14]),
-        total_size=int(r[15]),
+        openness=str(r[9]), pipeline_tag=str(r[15]),
+        series=_load_series(r[10]),
+        n_files=int(r[11]), n_quants=int(r[12]), n_gguf=int(r[13]),
+        total_size=int(r[14]),
+        deps=_load_deps(r[16]),
     )
 
 
@@ -224,14 +242,16 @@ def build_index(json_path: Path, index_path: Path, *,
         def flush_files() -> None:
             nonlocal frows
             if frows:
-                cur.executemany("INSERT INTO files VALUES (?,?,?,?,?,?,?,?)", frows)
+                cur.executemany(
+                    "INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?)", frows)
                 frows = []
 
         def flush_models() -> None:
             nonlocal mrows
             if mrows:
                 cur.executemany(
-                    "INSERT INTO models VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", mrows)
+                    "INSERT INTO models VALUES "
+                    "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", mrows)
                 mrows = []
             flush_files()
 
@@ -274,7 +294,8 @@ def build_index(json_path: Path, index_path: Path, *,
                         fn = pa.rsplit("/", 1)[-1]
                     frows.append((mid, pa, fn, sz, kd, ql,
                                   str(x.get("quant_raw") or ""),
-                                  str(x.get("sha256") or "")))
+                                  str(x.get("sha256") or ""),
+                                  str(x.get("role") or "")))
                 cap = str(obj.get("kind") or "other")
                 arch = ",".join(str(v) for v in (obj.get("arch") or ()))
                 mrows.append((mid, fid, str(obj.get("repo_id") or ""),
@@ -287,7 +308,10 @@ def build_index(json_path: Path, index_path: Path, *,
                               str(obj.get("pipeline_tag") or ""),
                               json.dumps(obj.get("series") or {},
                                          ensure_ascii=False),
-                              len(files), len(labels), n_gguf, total))
+                              len(files), len(labels), n_gguf, total,
+                              json.dumps(obj.get("deps") or {},
+                                         ensure_ascii=False)
+                              if obj.get("deps") else ""))
                 if cur_family is not None:
                     cur_family["n_models"] += 1
                     cur_family["n_files"] += len(files)
@@ -449,7 +473,7 @@ class CatalogIndex:
 
     def files_of_model(self, model_id: int) -> list[tuple]:
         cur = self._conn.execute(
-            "SELECT path,file_name,size,kind,quant_label,quant_raw,sha256 "
+            "SELECT path,file_name,size,kind,quant_label,quant_raw,sha256,role "
             "FROM files WHERE model_id=? ORDER BY rowid", (int(model_id),))
         return list(cur)
 
@@ -739,6 +763,39 @@ class IndexedModel:
         return self.s.series
 
     @property
+    def deps(self) -> dict:
+        return self.s.deps
+
+    @property
+    def deps_known(self) -> bool:
+        return bool(self.s.deps)
+
+    @property
+    def standalone(self) -> bool:
+        if not self.s.deps:
+            return True
+        return bool(self.s.deps.get("standalone", True))
+
+    @property
+    def component_only(self) -> bool:
+        if not self.s.deps:
+            return False
+        return bool(self.s.deps.get("component_only", False))
+
+    def missing_slots(self) -> tuple:
+        return tuple(str(x) for x in (self.s.deps.get("missing") or ()))
+
+    def required_slots(self) -> tuple:
+        return tuple(str(x) for x in (self.s.deps.get("required") or ()))
+
+    def base_model(self) -> dict:
+        bm = self.s.deps.get("base_model")
+        return dict(bm) if isinstance(bm, dict) else {}
+
+    def files_of_role(self, role: str) -> tuple:
+        return tuple(f for f in self.files if f.role == role)
+
+    @property
     def repo_name(self) -> str:
         return self.repo_id.split("/")[-1]
 
@@ -771,7 +828,8 @@ class IndexedModel:
                             size=int(r[2] or 0), kind=str(r[3] or ""),
                             quant_label=str(r[4] or "UNKNOWN"),
                             quant_raw=str(r[5] or ""),
-                            sha256=str(r[6] or ""))
+                            sha256=str(r[6] or ""),
+                            role=str(r[7] or "") if len(r) > 7 else "")
                 for r in rows)
         return self._files
 
@@ -859,7 +917,8 @@ class IndexedCatalog:
     """与 models.Catalog 同 API，但家族/模型/文件全部惰性来自 SQLite 索引。"""
 
     __slots__ = ("_index", "origin", "generated_at", "source", "stats",
-                 "endpoint", "taxonomy_index", "_families", "_fam_by_id")
+                 "endpoint", "taxonomy_index", "dependency_index",
+                 "_families", "_fam_by_id")
 
     def __init__(self, index: CatalogIndex, *, origin: str = "cache") -> None:
         self._index = index
@@ -872,6 +931,8 @@ class IndexedCatalog:
         self.endpoint = str(meta.get("endpoint") or "")
         tx = meta.get("taxonomy_index")
         self.taxonomy_index = dict(tx) if isinstance(tx, dict) else {}
+        di = meta.get("dependency_index")
+        self.dependency_index = dict(di) if isinstance(di, dict) else {}
         self._families: list | None = None
         self._fam_by_id: dict[int, IndexedFamily] | None = None
 

@@ -117,6 +117,34 @@ def _print_taxonomy(cat) -> int:
 
 
 # ---------------------------------------------------------------- list
+def _dep_line(model) -> str:
+    """一行依赖说明：必需/缺什么/能否独立跑。旧 catalog（无 deps）返回空串。"""
+    deps = getattr(model, "deps", None) or {}
+    if not deps:
+        return ""
+    miss = [str(x) for x in (deps.get("missing") or ())]
+    req = [str(x) for x in (deps.get("required") or ())]
+    opt = [str(x) for x in (deps.get("optional") or ())]
+    parts = []
+    if req:
+        parts.append("必需 " + "+".join(req))
+    if opt:
+        parts.append("可选 " + "+".join(opt))
+    if miss:
+        parts.append("⚠缺 " + "+".join(miss))
+    elif deps.get("component_only"):
+        parts.append("⚠仅组件（需配主模型）")
+    elif deps.get("standalone") is False:
+        bm = deps.get("base_model") or {}
+        if bm.get("repo_id"):
+            parts.append(f"⚠需配 {bm.get('repo_id')}")
+        else:
+            parts.append("⚠不能独立运行")
+    elif deps.get("standalone") is True:
+        parts.append("可独立运行")
+    return "  ·  ".join(parts)
+
+
 def cmd_list(args, cfg: Config) -> int:
     fr = _load(args, cfg)
     cat = fr.catalog
@@ -157,6 +185,9 @@ def cmd_list(args, cfg: Config) -> int:
             bits.append(f"架构 {at}")
         bits.append(f"开源度 {openness_label(model.openness)}")
         print("  " + "  ·  ".join(bits))
+        dep = _dep_line(model)
+        if dep:
+            print("  依赖 " + dep)
         print()
         quants = model_quants(cat, model.repo_id, flt)
         if not quants:
@@ -226,6 +257,8 @@ def cmd_list(args, cfg: Config) -> int:
             om = openness_mark(m.openness)
             if om:
                 bits.append(om)
+            if _dep_line(m):
+                bits.append("⚠")
             mark = " ".join(bits)
             print(_pad(mark, 6) + _pad(m.repo_id, rw)
                   + _pad(str(m.downloads), dw, "right")
@@ -235,7 +268,8 @@ def cmd_list(args, cfg: Config) -> int:
         print(f"\n共 {len(models)} 个模型。")
         print("用法：--files 看文件明细；get --repo <repo> --quant <标签> 下载")
         print("标记：[C]对话 [V]识图 [I]生图 [D]生视频 [A]语音识别 [T]语音合成")
-        print("      [U]音频对话 [E]向量检索 [X]全模态 [?]其他；★完全开源 ☆开放权重")
+        print("      [U]音频对话 [E]向量检索 [X]全模态 [K]组件 [?]其他；★完全开源 ☆开放权重")
+        print("      ⚠ 依赖不全或不能独立运行（见 --repo 详情）")
         return 0
 
     # ---- 家族层（默认）----
@@ -706,7 +740,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="文件类型 gguf/raw/other")
     ls.add_argument("--capability", "--cap", dest="capability", default="",
                     choices=["", *CAPABILITY_ORDER],
-                    help="能力类型（对话/识图/生图/生视频/语音识别/语音合成/音频对话/向量检索/全模态/其他）")
+                    help="能力类型（对话/识图/生图/生视频/语音识别/语音合成/音频对话/向量检索/全模态/组件/其他）")
     ls.add_argument("--arch", default="", help="推理架构，如 moe / mamba / rwkv")
     ls.add_argument("--openness", default="",
                     choices=["", "fully-open", "open-weights", "unknown"],

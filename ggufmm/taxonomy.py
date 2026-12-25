@@ -25,6 +25,8 @@ CAPABILITY_ORDER: tuple[str, ...] = (
     "audio-chat",
     "embedding",
     "any-to-any",
+    # catalog 2026-12 新增：纯组件仓库（只有 LoRA/mmproj/编码器等，没有成品权重）
+    "component",
     "other",
 )
 
@@ -40,6 +42,7 @@ _CAPABILITY: dict[str, tuple[str, str]] = {
     "audio-chat": ("音频对话", "语音进语音出"),
     "embedding": ("向量检索", "RAG、语义相似"),
     "any-to-any": ("全模态", "任意模态互转"),
+    "component": ("组件", "LoRA/编码器等，需配主模型"),
     "other": ("其他", "元数据缺失未归类"),
 }
 
@@ -54,6 +57,7 @@ CAPABILITY_MARK: dict[str, str] = {
     "audio-chat": "U",
     "embedding": "E",
     "any-to-any": "X",
+    "component": "K",
     "other": "?",
 }
 

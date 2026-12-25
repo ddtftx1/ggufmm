@@ -2,6 +2,62 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.0] — 2026-12-25
+
+**对齐 gguf-catalog 20261220 快照：模型依赖（role/deps）、component 类型、分片读取。**
+
+### 一、新字段：files[].role 与 models[].deps
+
+catalog 2026-12-20 起每个文件多了 `role`（main/shard/denoiser/vae/
+text_encoder/mmproj/codec/lora/controlnet/...），每个模型多了 `deps`
+（required / provided / missing / complete / standalone / component_only /
+optional / optional_missing / base_model）。
+
+| 位置 | 改动 |
+|---|---|
+| `models.CatalogFile` | 新增 `role` 字段（默认空串 = 旧 catalog） |
+| `models.CatalogModel` | 新增 `deps` 字段 + `deps_known/standalone/component_only/missing_slots()/required_slots()/base_model()/files_of_role()` |
+| `models.Catalog` | 新增 `dependency_index` 顶层字段 |
+| `catindex` | SQLite 加 `models.deps` 与 `files.role` 两列，`INDEX_SCHEMA` 1 → 2（旧索引自动重建） |
+| `IndexedModel` | 同 API：`deps` / `standalone` / `component_only` / `missing_slots()` / `base_model()` / `files_of_role()` |
+| `IndexedCatalog` | 透出 `dependency_index` |
+
+旧 catalog（没有这些字段）完全兼容：`deps_known=False`、`standalone` 保守返回 True、
+`missing_slots()` 为空，一切表现与以前一样。
+
+### 二、新能力类型 component
+
+纯组件仓库（只有 LoRA / mmproj / 编码器，没有成品权重）的 `kind` 会被 catalog
+标成 `component`。`taxonomy.py` 补上：中文名「组件」、说明、标记 `K`，
+排在 `other` 之前；`--capability component` 现在可以筛。
+
+### 三、依赖可视化
+
+* CLI `list --repo <repo>`：新增一行「依赖 必需 vae+text_encoder · ⚠缺 text_encoder」
+* CLI `list --models`：不能独立运行的模型在标记列加 ⚠
+* TUI 模型列表：同样加 ⚠（`dep_warning()`），README 已更新标记说明
+
+### 四、分片读取（catalog 撞 2 GB 之前先打好）
+
+catalog 超 1.9 GB 时上游会把 `catalog.json` 切成索引（`split: true` + `parts[]`）。
+现在 `_fetch_remote_stream` 下载完先 `peek_split()`：
+
+* 不是分片 → 原路走
+* 是分片 → `_fetch_split_parts()` 逐个拉分片（带进度）→ `merge_split_parts()`
+  按字节拼接回完整 catalog（不整体 json.loads）→ 再走原来的建索引流程
+
+另外 `jsonstream` 新增 `top_level_ranges()`（纯字节级顶层字段定位，
+分片探测用）；`dependency_index` 加入「瘦身」名单：`repo_ids` 大数组在
+流式扫描时整段跳过（同 taxonomy_index 的处理），不会撑大索引。
+
+`purge_catalog_partial()` 一并清理 `catalog.json.part-*` 分片临时文件。
+
+### 测试
+
+新增 `tests/test_deps_split.py`（65 项）：jsonstream 瘦身、role/deps 读入、
+索引 schema 2 往返、component 类型、CLI/TUI 文案、分片探测/合并/purge。
+全部 18 个套件通过。
+
 ## [0.3.9] — 2026-12-19
 
 **进度页两条进度条职责分开（下载+解析一段到底）；量化描述补齐。**

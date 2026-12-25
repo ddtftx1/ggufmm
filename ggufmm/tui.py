@@ -407,7 +407,9 @@ class App:
             # 第 2 条：整段（下载 + 解析）的总进度。
             # 两个阶段各自处理同一份 S 字节，所以总工作量 = 2S：
             # 下载阶段算 [0, S)，解析阶段接着算 [S, 2S)。
-            if pj.cur_total > 0:
+            # 分片下载（标签形如 "catalog.part-0001.json (1/3)"）不重置 span，
+            # 否则每片都会把尺子重新量一遍。
+            if pj.cur_total > 0 and "(" not in pj.cur_label:
                 pj.span = pj.cur_total
             s_total = pj.span
             pj.tot_name = "总进度（下载→解析）"
@@ -580,6 +582,9 @@ class App:
                 om = openness_mark(m.openness)
                 if om:
                     prefix += f"{om} "
+                # 依赖：缺槽位 / 不能独立跑 → 加一个 ⚠（catalog 2026-12 新增）
+                if dep_warning(m):
+                    prefix += "⚠ "
                 rows.append(Row(f"{prefix}{m.repo_id}", right, m))
 
         elif self.level == LEVEL_QUANTS:
@@ -1228,6 +1233,26 @@ def draw(stdscr: curses.window, app: App) -> None:
         stdscr.refresh()
     except curses.error:
         pass
+
+
+def dep_warning(model) -> str:
+    """依赖警告文案：缺槽位 / 不能独立运行。没信息（旧 catalog）返回空串。"""
+    try:
+        if not getattr(model, "deps_known", False):
+            return ""
+        miss = model.missing_slots()
+        if miss:
+            return "缺 " + "+".join(miss)
+        if not model.standalone:
+            if model.component_only:
+                return "组件（需配主模型）"
+            bm = model.base_model()
+            if bm.get("repo_id"):
+                return f"需配主模型 {bm.get('repo_id')}"
+            return "不能独立运行"
+    except Exception:
+        return ""
+    return ""
 
 
 def _key_hint(app: App) -> str:

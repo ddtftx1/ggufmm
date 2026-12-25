@@ -78,6 +78,9 @@ jobs:
       - name: 32 连接并行与索引残留清理
         run: python tests/test_parallel.py
 
+      - name: 依赖字段 / component / 分片
+        run: python tests/test_deps_split.py
+
       - name: 取消立即生效 + 自动清理
         run: python tests/test_cancel_fast.py
       - name: lmarun 参数合规

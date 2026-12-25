@@ -174,7 +174,7 @@ ggufmm config --example
 
 | 维度 | 参数 | 取值 |
 |------|------|------|
-| 能力类型 | `--capability` / `--cap` | `chat` `vision-chat` `image-gen` `video-gen` `asr` `tts` `audio-chat` `embedding` `any-to-any` `other` |
+| 能力类型 | `--capability` / `--cap` | `chat` `vision-chat` `image-gen` `video-gen` `asr` `tts` `audio-chat` `embedding` `any-to-any` `component` `other` |
 | 推理架构 | `--arch` | `transformer` `moe` `mamba` `hybrid-mamba` `rwkv` `linear-attention` |
 | 开源透明度 | `--openness` | `fully-open` `open-weights` `unknown` |
 
@@ -189,8 +189,31 @@ ggufmm config --example
 ```
 
 能力标记：`C`对话 `V`识图 `I`生图 `D`生视频 `A`语音识别 `T`语音合成
-`U`音频对话 `E`向量检索 `X`全模态 `?`其他。
+`U`音频对话 `E`向量检索 `X`全模态 `K`组件 `?`其他。
 开源度标记：`★`完全开源 `☆`开放权重（`unknown` 不显示标记）。
+依赖标记：`⚠` 缺必需槽位（如缺 mmproj）或不能独立运行（仅组件 / 需配主模型）。
+
+### 模型依赖（deps / role）
+
+catalog 2026-12 起每个文件带 `role`，每个模型带 `deps`：
+
+| 字段 | 含义 |
+|---|---|
+| `files[].role` | `main` / `shard` / `denoiser` / `vae` / `text_encoder` / `mmproj` / `codec` / `lora` … |
+| `deps.required` | 运行必需槽位（image-gen→vae+text_encoder；vision-chat→mmproj；tts→codec） |
+| `deps.missing` | 本仓库没有、要另找的槽位 |
+| `deps.standalone` | 能否独立运行（看这个，不是看 `complete`） |
+| `deps.component_only` | 仓库全是组件，没有成品权重 |
+| `deps.base_model` | `{repo_id, relation, hard}`，adapter 是硬依赖 |
+
+`ggufmm list --repo <repo>` 会多一行「依赖 …」；旧 catalog 没有这些字段时
+完全兼容（不显示、不报警）。
+
+### 分片读取（catalog > 1.9 GB）
+
+上游超过 2 GB 硬限时会把 `catalog.json` 切成分片索引（`split: true` + `parts[]`）。
+ggufmm 拉取时自动识别：逐片下载 → 按字节拼回完整 catalog → 照常建索引
+（不整体 json.loads，内存只占几十 MB）。取消/失败会一并清掉分片临时文件。
 
 **注意 `unknown` 不等于闭源**，只是 catalog 作者没有人工核实。同理 `other`
 不等于垃圾，只是元数据缺失、名字也看不出能力。

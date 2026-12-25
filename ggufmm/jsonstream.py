@@ -99,6 +99,35 @@ def _skip_raw(mm, i: int) -> int:
 _TOKEN_RE = re.compile(rb'"(?:[^"\\]|\\.)*"|[{}\[\]]')
 
 
+def top_level_ranges(mm) -> dict:
+    """顶层每个字段的值在 mmap 里的字节区间：{key: (start, end)}。
+
+    纯字节级跳过（不构造对象）—— 用来给「分片索引」这种只需要看
+    split / parts 的场景探路，不用把 30MB 的 taxonomy_index 解析成 Python 对象。
+    """
+    out: dict = {}
+    i = skip_ws(mm, 0)
+    if mm[i:i + 1] != b"{":
+        raise ValueError("catalog 顶层不是 JSON 对象")
+    i += 1
+    while True:
+        i = skip_ws(mm, i)
+        c = mm[i:i + 1]
+        if c == b"}":
+            return out
+        if c == b",":
+            i += 1
+            continue
+        key, i = read_string(mm, i)
+        i = skip_ws(mm, i)
+        if mm[i:i + 1] != b":":
+            raise ValueError("字段 %s 后缺少冒号" % key)
+        i = skip_ws(mm, i + 1)
+        start = i
+        i = _skip_raw(mm, i)
+        out[key] = (start, i)
+
+
 def scan_catalog(mm, emit) -> None:
     """扫描顶层，按事件回调。
 
@@ -128,9 +157,57 @@ def scan_catalog(mm, emit) -> None:
             i = _scan_families(mm, i, emit)
         elif key == "taxonomy_index":
             i = _scan_taxonomy(mm, i, emit)
+        elif key in _SLIM_KEYS:
+            # dependency_index 等嵌套结构：只把 repo_ids 这类大数组丢掉
+            val, i = _skim(mm, i)
+            emit(("meta", key, val))
         else:
             val, i = _decode_at(mm, i)
             emit(("meta", key, val))
+
+
+#: 顶层里需要「瘦身」的嵌套对象（内含 repo_ids 大数组）
+_SLIM_KEYS = frozenset({"dependency_index"})
+
+
+def _skim(mm, i: int):
+    """解析 JSON 值，但整段跳过 repo_ids 这类大数组。返回 (obj, end)。"""
+    i = skip_ws(mm, i)
+    c = mm[i:i + 1]
+    if c == b"{":
+        i += 1
+        out: dict = {}
+        while True:
+            i = skip_ws(mm, i)
+            c = mm[i:i + 1]
+            if c == b"}":
+                return out, i + 1
+            if c == b",":
+                i += 1
+                continue
+            k, i = read_string(mm, i)
+            i = skip_ws(mm, i)
+            i += 1                                   # ':'
+            i = skip_ws(mm, i)
+            if k == "repo_ids":
+                i = _skip_raw(mm, i)                 # 丢掉，不解析
+                continue
+            v, i = _skim(mm, i)
+            out[k] = v
+    if c == b"[":
+        i += 1
+        arr: list = []
+        while True:
+            i = skip_ws(mm, i)
+            c = mm[i:i + 1]
+            if c == b"]":
+                return arr, i + 1
+            if c == b",":
+                i += 1
+                continue
+            v, i = _skim(mm, i)
+            arr.append(v)
+    return _decode_at(mm, i)
 
 
 def _scan_taxonomy(mm, i: int, emit) -> int:

@@ -17,14 +17,17 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
+import mmap
 import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urljoin
 
-from . import catindex
+from . import catindex, jsonstream
 from .catindex import IndexBuildCancelled
 from .config import SEED_CATALOG_PATH, Config
 from .logs import get_logger
@@ -105,6 +108,121 @@ def _quarantine(path: Path, reason: str) -> None:
         log.warning("缓存损坏（%s），留档失败：%s", reason, exc)
 
 
+# ============================================================ 分片（catalog > 2 GB）
+#
+# gguf-catalog 2026-12 起：catalog.json 超过 1.9 GB 会按 family 切成
+# catalog.part-0001.json …，而 catalog.json 变成一份「索引」：
+#   {"split": true, "part_count": N, "parts": [{file, size, sha256, models, families}],
+#    "families": [{name, downloads, models(计数), parts}]}
+# 索引里的 families 不带 models 正文，正文在各分片里。
+#
+# 客户端的做法：先拉 catalog.json；看是不是索引（split:true）；是就拉全部分片，
+# 再按字节拼回一份完整 catalog.json。合并用字节拷贝，不整体反序列化（手机 OOM）。
+
+
+def peek_split(path: Path) -> dict | None:
+    """如果是分片索引（split:true），返回 {"parts": [...], "part_count": N}；否则 None。"""
+    try:
+        with open(path, "rb") as fh:
+            mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+            try:
+                rng = jsonstream.top_level_ranges(mm)
+                if "split" not in rng:
+                    return None
+                a, b = rng["split"]
+                if mm[a:b].strip() not in (b"true", b"1"):
+                    return None
+                parts: list = []
+                if "parts" in rng:
+                    pa, pb = rng["parts"]
+                    try:
+                        parts = json.loads(mm[pa:pb].decode("utf-8"))
+                    except ValueError:
+                        parts = []
+                pc = 0
+                if "part_count" in rng:
+                    ca, cb = rng["part_count"]
+                    try:
+                        pc = int(mm[ca:cb].strip())
+                    except ValueError:
+                        pc = 0
+                return {"parts": parts if isinstance(parts, list) else [],
+                        "part_count": pc or len(parts)}
+            finally:
+                mm.close()
+    except (OSError, ValueError):
+        return None
+
+
+def merge_split_parts(index_path: Path, part_paths: list[Path], out_path: Path) -> None:
+    """把分片索引 + 各分片合成一份完整 catalog.json。
+
+    字节级搬运：索引里除 families 外的字段原样拷，families 用各分片的
+    families 数组拼接。不整体 json.loads，内存只占几十 MB。
+    """
+    index_path = Path(index_path)
+    out_path = Path(out_path)
+    tmp = out_path.with_name(out_path.name + ".tmp")
+    nl = bytes([10])
+    with open(index_path, "rb") as fh:
+        imm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
+        try:
+            rng = jsonstream.top_level_ranges(imm)
+            with open(tmp, "wb") as out:
+                out.write(b"{" + nl)
+                first = True
+                for key, (a, b) in rng.items():
+                    if key == "families":
+                        continue
+                    if not first:
+                        out.write(b"," + nl)
+                    first = False
+                    out.write(json.dumps(key).encode("utf-8"))
+                    out.write(b": ")
+                    out.write(imm[a:b])
+                out.write(b"," + nl + b'"families": [')
+                first_fam = True
+                for p in part_paths:
+                    with open(p, "rb") as pfh:
+                        pmm = mmap.mmap(pfh.fileno(), 0, access=mmap.ACCESS_READ)
+                        try:
+                            prng = jsonstream.top_level_ranges(pmm)
+                            if "families" not in prng:
+                                continue
+                            fa, fb = prng["families"]
+                            inner = pmm[fa:fb].strip()
+                            if inner[:1] != b"[" or inner[-1:] != b"]":
+                                raise ValueError("分片 families 不是数组：%s" % p.name)
+                            body = inner[1:-1].strip()
+                            if not body:
+                                continue
+                            if not first_fam:
+                                out.write(b",")
+                            out.write(nl)
+                            out.write(body)
+                            first_fam = False
+                        finally:
+                            pmm.close()
+                out.write(nl + b"]" + nl + b"}" + nl)
+        finally:
+            imm.close()
+    os.replace(tmp, out_path)
+
+
+def split_part_paths(cfg: Config) -> list[Path]:
+    """本地可能存在的分片文件（合并前的临时文件）。"""
+    d = cfg.catalog_path.parent
+    out: list[Path] = []
+    try:
+        for p in d.iterdir():
+            n = p.name
+            if n.startswith(cfg.catalog_path.name + ".part-"):
+                out.append(p)
+    except OSError:
+        pass
+    return out
+
+
 def catalog_part_path(cfg: Config) -> Path:
     return cfg.catalog_path.with_name(cfg.catalog_path.name + ".part")
 
@@ -118,9 +236,11 @@ def purge_catalog_partial(cfg: Config) -> tuple[int, int]:
     part = catalog_part_path(cfg)
     count = 0
     freed = 0
-    for p in (part,
+    extra = list(split_part_paths(cfg)) + [
+        part.with_name(part.name + ".merged")]
+    for p in [part,
               part.with_name(part.name + ".state"),
-              part.with_name(part.name + ".tmp")):
+              part.with_name(part.name + ".tmp"), *extra]:
         try:
             if p.exists():
                 freed += p.stat().st_size
@@ -300,6 +420,31 @@ class CatalogStore:
         if not part.exists() or part.stat().st_size == 0:
             raise ValueError("远程返回空响应")
 
+        # 分片索引（catalog > 1.9 GB）：先拉齐各分片再拼回一份完整 catalog。
+        try:
+            sp = peek_split(part)
+            if sp is not None:
+                nparts = max(int(sp.get("part_count") or 0), len(sp.get("parts") or []))
+                if status:
+                    status(f"catalog 已分片（共 {nparts} 片），正在拉取分片…")
+                paths = self._fetch_split_parts(url, sp, part,
+                                               status=status, progress=progress)
+                if status:
+                    status("正在合并分片…")
+                merged = part.with_name(part.name + ".merged")
+                merge_split_parts(part, paths, merged)
+                for p in paths:
+                    try:
+                        p.unlink()
+                    except OSError:
+                        pass
+                os.replace(merged, part)
+        except (IndexBuildCancelled, HttpError):
+            raise
+        except (ValueError, OSError) as exc:
+            log.warning("分片拉取/合并失败：%s", exc)
+            raise
+
         try:
             if catindex.is_large(part, LARGE_CATALOG_BYTES):
                 if status:
@@ -322,6 +467,36 @@ class CatalogStore:
             _quarantine(part, f"远程内容无效: {exc}")
             raise
         return cat, self.cfg.catalog_path.stat().st_size
+
+    def _fetch_split_parts(self, url: str, info: dict, index_part: Path, *,
+                           status: Callable[[str], None] | None = None,
+                           progress: Callable[[dict], None] | None = None) -> list[Path]:
+        """把分片索引里列出的每个分片下载到 index_part 旁边，返回按顺序的路径列表。"""
+        base = url.rsplit("/", 1)[0] + "/"
+        items = info.get("parts") or []
+        out: list[Path] = []
+        for i, item in enumerate(items, 1):
+            name = str((item or {}).get("file") or "")
+            if not name or "/" in name or ".." in name:
+                raise ValueError(f"分片文件名非法：{name!r}")
+            dest = index_part.with_name("catalog.part-" + name.split("catalog.part-")[-1])
+            want_size = int((item or {}).get("size") or 0)
+            if dest.exists() and want_size and dest.stat().st_size == want_size:
+                out.append(dest)
+                continue
+            part_url = urljoin(base, name)
+            if status:
+                status(f"正在拉取分片 {i}/{len(items)}：{name}")
+
+            def on_prog(done: int, total: int, _i=i, _n=len(items), _name=name) -> None:
+                if progress and total:
+                    progress({"phase": "download", "done": done, "total": total,
+                              "label": f"{_name} ({_i}/{_n})"})
+
+            self.http.download_file(part_url, dest, expected_size=want_size or None,
+                                    progress=on_prog)
+            out.append(dest)
+        return out
 
     # ------------------------------------------------------------ 种子
     def _load_seed(self) -> FetchResult:
