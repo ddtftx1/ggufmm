@@ -19,6 +19,7 @@ import json
 import mmap
 import os
 import sqlite3
+import sys
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -219,9 +220,38 @@ def build_index(json_path: Path, index_path: Path, *,
 
         last_stage = [""]
 
+        # 没传 progress 且是交互终端时，往 stderr 打一行进度：
+        # 215930 个模型首次建索引要 ~3 分钟，静默黑屏看起来像卡死。
+        _ti = getattr(sys.stderr, "isatty", None)
+        _tty = progress is None and bool(_ti and _ti())
+        _tty_last = [0.0]
+
+        def _tty_report(stage: str, done: int, offset: int) -> None:
+            if not _tty:
+                return
+            now = time.monotonic()
+            if stage != "finalize" and now - _tty_last[0] < 1.0:
+                return
+            _tty_last[0] = now
+            if total_models > 0:
+                pct = min(100, done * 100 // total_models)
+                msg = "\r" + f"正在建立本地索引… {pct}%  ({done}/{total_models} 个模型)"
+            elif size_total > 0:
+                pct = min(100, offset * 100 // size_total)
+                msg = "\r" + f"正在建立本地索引… {pct}%"
+            else:
+                msg = "\r" + f"正在建立本地索引… {done}"
+            try:
+                sys.stderr.write(msg)
+                sys.stderr.flush()
+            except OSError:
+                pass
+
         def report(stage: str, done: int, offset: int = 0,
                    label: str = "", force: bool = False) -> None:
             if progress is None:
+                if stage in ("index", "finalize"):
+                    _tty_report(stage, done, offset)
                 return
             now = time.monotonic()
             # 阶段切换必须立刻上报（否则 prepare→index 的首个事件会被节流吞掉）
@@ -376,6 +406,12 @@ def build_index(json_path: Path, index_path: Path, *,
         raise
     con.close()
     report("done", mid, size_total, "", force=True)
+    if _tty:
+        try:
+            sys.stderr.write("\r" + " " * 70 + "\r")
+            sys.stderr.flush()
+        except OSError:
+            pass
     os.replace(tmp, index_path)
     log.info("索引已建：%s（%d 模型，%.1fs）", index_path.name, mid, time.time() - t0)
 
