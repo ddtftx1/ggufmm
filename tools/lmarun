@@ -23,9 +23,34 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-LLAMA_BIN_DIR = Path(os.environ.get("LLAMA_BIN_DIR",
-                                    Path.home() / "llama-cpp/build/bin"))
-MODEL_DIR = Path(os.environ.get("LMARUN_DIR", Path.home() / "models"))
+def _pick_dir(env_name: str, candidates: list[Path], usable) -> Path:
+    """环境变量 → 候选目录里第一个「可用」的。
+
+    两台设备的目录命名不一样（小度 llama-cpp/build/bin + models，
+    vivo llama.cpp/build/bin + model）；写死一个路径只会在其中一台能用。
+    """
+    explicit = os.environ.get(env_name)
+    if explicit:
+        return Path(explicit).expanduser()
+    for c in candidates:
+        try:
+            if usable(c):
+                return c
+        except OSError:
+            continue
+    return candidates[0]
+
+
+LLAMA_BIN_DIR = _pick_dir(
+    "LLAMA_BIN_DIR",
+    [Path.home() / "llama-cpp/build/bin",
+     Path.home() / "llama.cpp/build/bin"],
+    lambda c: (c / "llama-cli").exists() or (c / "llama-server").exists())
+
+MODEL_DIR = _pick_dir(
+    "LMARUN_DIR",
+    [Path.home() / "models", Path.home() / "model"],
+    lambda c: c.is_dir() and any(c.glob("*.gguf")))
 CONF_PATH = Path(os.environ.get("LMARUN_CONF",
                                 Path.home() / ".config/lmarun/models.json"))
 

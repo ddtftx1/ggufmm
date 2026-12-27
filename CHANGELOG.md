@@ -2,6 +2,70 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.4.2] — 2026-12-28
+
+**修好 0.4.1 的「静默建索引」（进度一行都不打），并干掉两个把 CLI 卡成几十秒的 N+1。**
+
+### 一、0.4.1 的 TTY 进度是死代码（真 bug）
+
+`catindex.build_index` 只在 `progress is None` 且 stderr 是终端时打
+`正在建立本地索引… 42%`。但真实调用链永远是：
+
+```
+CatalogStore.load()  →  def progress(ev) 闭包      （永远不是 None）
+  → load_catalog_file()  →  def on_index(ev) 闭包  （又包一层）
+    → build_index(progress=闭包)  → _tty = False   → 一行都不打
+```
+
+所以升级后首次启动（`INDEX_SCHEMA` 1→2 重建，实测 191.9s，另一台设备 558s）
+依然静默黑屏。修法：`on_progress is None` 时**不要造闭包**，把 `None`
+一路透传到 `build_index`：
+
+| 位置 | 改动 |
+|---|---|
+| `CatalogStore.load()` | `on_progress is None` → `progress = None` |
+| `load_catalog_file()` | `progress is None` → 直传 `load_indexed_catalog(..., progress=None)` |
+| `_fetch_remote_stream()` | `on_index = None`，只有有 `progress` 时才造闭包 |
+
+真 TTY 测试（伪造 `isatty` + 真 `build_index`）已验证打印，非 TTY 仍不打印。
+
+### 二、`ggufmm list` 家族层 18.7s → 4.4s
+
+`cli.py` 家族表用 `len(f.models)`。对 SQLite 索引版，这会**把 21.5 万个模型
+全捞出来**，每个都 `json.loads(deps)`（217k 次，累计 17.7s）。
+`IndexedFamily` 本来就有预聚合的 `model_count`。
+
+### 三、`list --models` 40s → 10.7s（N+1 SQL）
+
+模型层每个模型调 `len(m.files)` / `len(m.quant_labels())`，
+`IndexedModel` 上这两个是有 × 一次 SQL 的惰性加载——4 万模型 4 万次查询。
+改用预聚合字段 `file_count` / `quant_count`。
+
+| 命令 | 修前 | 修后 |
+|---|---|---|
+| `ggufmm list` | 18.7s | **4.4s** |
+| `ggufmm list --family Qwen` | 40.4s | **10.7s** |
+| `ggufmm list --grep qwen3` | 43.0s | **18.2s** |
+
+（剩下的耗时主要在 `select_models` 回表 4 万行 + 逐行 `json.loads(deps)`，
+不是这一轮的目标。）
+
+### 四、lmarun 不再写死目录名
+
+`LLAMA_BIN_DIR` 写死 `~/llama-cpp/build/bin`、`MODEL_DIR` 写死 `~/models`。
+另一台设备是 `~/llama.cpp/build/bin` + `~/model` → `lmarun` 永远报
+「找不到 llama.cpp 二进制目录」。改为按候选探测：
+
+* `LLAMA_BIN_DIR`：`~/llama-cpp/build/bin` → `~/llama.cpp/build/bin`（有 llama-cli/server 才算）
+* `LMARUN_DIR`：`~/models` → `~/model`（目录里有 *.gguf 才算）
+* 环境变量仍然最高优先级
+
+### 测试
+
+新增 `tests/test_v042_fixes.py`（15 项）：progress=None 透传、TTY 打印、非 TTY 不打印、
+CLI 不碰 `fam.models`、`IndexedModel.file_count/quant_count`、lmarun `_pick_dir` 候选。
+全部 19 套件通过。
+
 ## [0.4.1] — 2026-12-26
 
 **建索引不再静默黑屏。**

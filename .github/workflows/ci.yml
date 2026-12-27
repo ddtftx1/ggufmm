@@ -81,6 +81,9 @@ jobs:
       - name: 依赖字段 / component / 分片
         run: python tests/test_deps_split.py
 
+      - name: v0.4.2 修复回归（TTY 进度 / CLI 计数 / lmarun 路径）
+        run: python tests/test_v042_fixes.py
+
       - name: 取消立即生效 + 自动清理
         run: python tests/test_cancel_fast.py
       - name: lmarun 参数合规

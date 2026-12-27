@@ -263,11 +263,17 @@ def load_catalog_file(path: Path, *, origin: str = "cache",
         if catindex.index_needs_build(path) and status:
             status("正在建立超大索引的本地索引（首次需几十秒）…")
 
+        if progress is None:
+            # 没有任何接进度事件的人：保持 None 一路传下去，
+            # catindex.build_index 才会走「stderr 是终端就打一行进度」的兜底。
+            # （v0.4.1 的静默黑屏 bug：这里造了闭包，build_index 的 _tty 永远 False）
+            return catindex.load_indexed_catalog(path, origin=origin,
+                                                progress=None)
+
         def on_index(ev: dict) -> None:
-            if progress:
-                ev = dict(ev)
-                ev["phase"] = "index"
-                progress(ev)
+            ev = dict(ev)
+            ev["phase"] = "index"
+            progress(ev)
 
         return catindex.load_indexed_catalog(path, origin=origin,
                                             progress=on_index)
@@ -298,9 +304,13 @@ class CatalogStore:
                 except Exception:
                     log.debug("状态回调异常", exc_info=True)
 
-        def progress(ev: dict) -> None:
-            """进度事件（dict）。下载阶段 phase=download，建索引阶段 phase=index。"""
-            if on_progress:
+        if on_progress is None:
+            # 同样：别造空壳闭包。否则 load_catalog_file / build_index 一路
+            # 收到「非 None」的回调，TTY 进度永远不显示。
+            progress = None
+        else:
+            def progress(ev: dict) -> None:
+                """进度事件（dict）。下载阶段 phase=download，建索引阶段 phase=index。"""
                 on_progress(ev)
 
         cache = self.cfg.catalog_path
@@ -402,8 +412,9 @@ class CatalogStore:
                 except Exception:
                     pass
 
-        def on_index(ev: dict) -> None:
-            if progress:
+        on_index = None
+        if progress is not None:
+            def on_index(ev: dict) -> None:
                 ev = dict(ev)
                 ev["phase"] = "index"
                 progress(ev)

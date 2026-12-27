@@ -260,10 +260,16 @@ def cmd_list(args, cfg: Config) -> int:
             if _dep_line(m):
                 bits.append("⚠")
             mark = " ".join(bits)
+            n_files = getattr(m, "file_count", None)
+            if n_files is None:
+                n_files = len(m.files)
+            n_quants = getattr(m, "quant_count", None)
+            if n_quants is None:
+                n_quants = len(m.quant_labels())
             print(_pad(mark, 6) + _pad(m.repo_id, rw)
                   + _pad(str(m.downloads), dw, "right")
-                  + _pad(str(len(m.files)), fw, "right")
-                  + _pad(str(len(m.quant_labels())), qw, "right")
+                  + _pad(str(n_files), fw, "right")
+                  + _pad(str(n_quants), qw, "right")
                   + _pad(human_size(m.total_size()), sw, "right"))
         print(f"\n共 {len(models)} 个模型。")
         print("用法：--files 看文件明细；get --repo <repo> --quant <标签> 下载")
@@ -281,7 +287,11 @@ def cmd_list(args, cfg: Config) -> int:
     print(f"{'家族'.ljust(width)}{'模型':>6}{'文件':>8}{'GGUF':>8}{'体积':>12}")
     print("-" * (width + 36))
     for f in fams:
-        print(f"{f.name.ljust(width)}{len(f.models):>6}{f.file_count:>8}"
+        # 索引版家族有预聚合计数；len(f.models) 会把 20 万模型全捞出来（实测 17.7s）
+        n_models = getattr(f, "model_count", None)
+        if n_models is None:
+            n_models = len(f.models)
+        print(f"{f.name.ljust(width)}{n_models:>6}{f.file_count:>8}"
               f"{f.gguf_count:>8}{human_size(f.total_size):>12}")
     print(f"\n共 {len(fams)} 个家族。")
     print("用法：--models 展开模型；--files 展开文件；--family Qwen 过滤")
