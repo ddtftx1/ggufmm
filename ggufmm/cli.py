@@ -209,6 +209,7 @@ def cmd_list(args, cfg: Config) -> int:
                   + _pad(str(len(files)), 5, "right")
                   + _pad(human_size(size), 10, "right") + "  " + state)
         print(f"\n共 {len(quants)} 个量化组。")
+        _print_deps_candidates(cat, cfg, model)
         print(f"下载：ggufmm get --repo {model.repo_id} --quant <标签> --yes")
         return 0
 
@@ -345,8 +346,70 @@ def _resolve_targets(args, cfg: Config) -> list[tuple[str, CatalogFile]]:
     raise SystemExit("请加 --quant <标签> 或 --file <路径> 精确指定")
 
 
+def deps_candidates(cat, cfg: Config, model, limit: int = 3) -> list:
+    """缺槽位 → [(槽位, [候选])]（实现在 depends.candidates）。"""
+    from . import depends
+    return depends.candidates(cat, cfg, model, limit)
+
+
+def _print_deps_candidates(cat, cfg: Config, model) -> None:
+    """`list --repo` 里缺依赖时列出候选补全包。"""
+    groups = deps_candidates(cat, cfg, model)
+    if not groups:
+        return
+    from . import depends
+    print("")
+    print("缺的槽位可以这样补（候选，未必是配套那一份）：")
+    any_row = False
+    for slot, rows in groups:
+        if not rows:
+            print("  %s: catalog 里没有候选" % slot)
+            continue
+        any_row = True
+        for i, r in enumerate(rows, 1):
+            files = depends.pick_files(r["files"], 2)
+            picks = "、".join("%s（%s）" % (f.file_name or f.path, human_size(f.size))
+                             for f in files)
+            print("  %s [%d] %s  下载 %d" % (slot, i, r["repo_id"], r["downloads"]))
+            print("      %s" % picks)
+    if any_row:
+        print("  补全：ggufmm get --repo <候选仓库> --file <文件名> --yes")
+
+
+def _model_of_target(cat, repo: str):
+    hit = cat.find_model(repo) if cat is not None else None
+    return hit[1] if hit else None
+
+
+def _add_dep_targets(cat, cfg, repo: str, targets: list) -> list:
+    """--with-deps：把缺的槽位用候选的第一个文件补上。"""
+    from . import depends
+    model = _model_of_target(cat, repo)
+    if model is None or not getattr(model, "deps_known", False):
+        return targets
+    seen = {(r, f.path) for r, f in targets}
+    for slot, cands in depends.candidates(cat, cfg, model, limit=1):
+        if not cands:
+            print(f"  ⚠ {slot}：没找到候选，需手动补", file=sys.stderr)
+            continue
+        c = cands[0]
+        files = depends.pick_files(c["files"], 1)
+        if not files:
+            continue
+        f = files[0]
+        key = (c["repo_id"], f.path)
+        if key in seen:
+            continue
+        seen.add(key)
+        targets.append((c["repo_id"], f))
+        print(f"  + 自动补依赖 [{slot}] {c['repo_id']} :: {f.file_name or f.path}（{human_size(f.size)}）",
+              file=sys.stderr)
+    return targets
+
+
 def cmd_get(args, cfg: Config) -> int:
     targets = _resolve_targets(args, cfg)
+    _with_deps = bool(getattr(args, "with_deps", False))
 
     # 本地已有的一律先剔除，避免重复下载
     # 先取 catalog 才能建名字索引（判定平铺路径是否需要 owner 前缀）
@@ -355,6 +418,15 @@ def cmd_get(args, cfg: Config) -> int:
     except SystemExit:
         _cat = None
     _names = index_for(_cat) if _cat is not None else None
+    if _cat is not None and targets:
+        _m = _model_of_target(_cat, targets[0][0])
+        if _m is not None and getattr(_m, "deps_known", False) and _m.missing_slots():
+            if _with_deps:
+                targets = _add_dep_targets(_cat, cfg, targets[0][0], list(targets))
+            else:
+                miss = "+".join(_m.missing_slots())
+                print(f"  ⚠ 这个模型缺依赖：{miss}（可加 --with-deps 自动补候选）",
+                      file=sys.stderr)
     lib = LocalLibrary(cfg.model_dir, names=_names)
     pending = []
     for repo, f in targets:
@@ -492,6 +564,34 @@ def cmd_get(args, cfg: Config) -> int:
 
     print(f"\n{report.summary()}")
     return 0 if report.all_ok else 3
+
+
+# ---------------------------------------------------------------- deps
+
+def cmd_deps(args, cfg: Config) -> int:
+    """看某个仓库缺什么依赖、以及候选补全包。"""
+    fr = _load(args, cfg)
+    cat = fr.catalog
+    hit = cat.find_model(args.repo)
+    if not hit:
+        print(f"catalog 里没有仓库 {args.repo}", file=sys.stderr)
+        return 2
+    _fam, model = hit
+    if not getattr(model, "deps_known", False):
+        print(f"{model.repo_id}：这份 catalog 没有依赖信息（旧版）")
+        return 0
+    deps = model.deps
+    req = list(deps.get("required") or [])
+    prov = list(deps.get("provided") or [])
+    miss = list(deps.get("missing") or [])
+    print(f"{model.repo_id}")
+    print(f"  必需 {','.join(req) or '-'}  已有 {','.join(prov) or '-'}"
+          f"  缺 {','.join(miss) or '无'}")
+    if deps.get("standalone") is False:
+        bm = deps.get("base_model") or {}
+        print(f"  不能独立运行" + (f"（需配主模型 {bm.get('repo_id')}）" if bm.get('repo_id') else ""))
+    _print_deps_candidates(cat, cfg, model)
+    return 0
 
 
 # ---------------------------------------------------------------- cleanup
@@ -771,7 +871,14 @@ def build_parser() -> argparse.ArgumentParser:
     g.add_argument("--kind", default="", choices=["", "gguf", "raw"])
     g.add_argument("--gguf-only", action="store_true")
     g.add_argument("--yes", "-y", action="store_true", help="跳过确认")
+    g.add_argument("--with-deps", action="store_true",
+                   help="缺 vae/text_encoder/mmproj 时自动补候选（每槽位取第 1 个）")
     g.set_defaults(func=cmd_get)
+
+    # deps
+    dpp = sub.add_parser("deps", help="看某个仓库缺什么依赖 + 候选补全包")
+    dpp.add_argument("repo", help="精确仓库 owner/name")
+    dpp.set_defaults(func=cmd_deps)
 
     # cleanup
     cl = sub.add_parser("cleanup", help="清理未完成的下载残留")

@@ -2,6 +2,42 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.5.0] — 2027-01-01
+
+**依赖补全：缺 vae / text_encoder / mmproj 的模型，现在能直接看到候选并下载。**
+
+### 背景
+
+catalog 2026-12 的 `deps` 已经标了「image-gen 缺 vae+text_encoder」「vision-chat 缺
+mmproj」这类信息（12-28 快照：image-gen 1237 个里 979 个缺、tts 1118 个里 991 个缺、
+vision-chat 10095 个里 3808 个缺）。但之前只会打一个 `⚠`，不告诉你去哪补。
+
+`dependency_index.roles.<slot>.repo_ids` 本来就有「哪些仓库提供该槽位」的名单，
+但 ggufmm 建 SQLite 索引时为了省空间把它瘦掉了（jsonstream._skim）。
+
+### 做法
+
+| 位置 | 改动 |
+|---|---|
+| `ggufmm/depends.py`（新） | 按需从 catalog.json 拾取带 repo_ids 的 dependency_index（mmap 找 key + 字节级 skip，只 json.loads ~1.3MB），缓存到 `cache_dir/dependency_index.json`；`rank_providers()` 按「仓库名 token 重合数 + 槽位同义词 + 同 owner」排序候选；`pick_files()` GGUF 优先、小的在前 |
+| `ggufmm/cli.py` | 新子命令 `deps <repo>`（看缺什么 + 候选）；`list --repo` 缺依赖时列出候选；`get --with-deps` 自动补每个缺槽位的首选文件；`get` 缺依赖时会提醒 |
+| `ggufmm/tui.py` | 量化/文件层按 `p` 打开「依赖补全」页（↑↓ 选候选，Enter 下载，Esc 返回）；帮助里加了 `p` |
+| `ggufmm/jsonstream.py` | 公开 `skip_value()`（`_skip_raw` 的别名） |
+
+### 候选怎么排
+
+1. 仓库名 token 重合（`Qwen-Image-2.1-Turbo` 只会配到同系列仓库）
+2. 槽位同义词加分（text_encoder ↔ encoder / t5 / clip …）
+3. 同 owner +0.5
+4. 同分按下载量降序
+
+只是**候选**，不保证是配套那一份——界面上也这么写。
+
+### 测试
+
+新增 `tests/test_depends.py`（22 项）：name_tokens / candidates / pick_files /
+has_repo_ids / cmd_deps / --with-deps / TUI 依赖页开合。全部 20 套通过。
+
 ## [0.4.2] — 2026-12-28
 
 **修好 0.4.1 的「静默建索引」（进度一行都不打），并干掉两个把 CLI 卡成几十秒的 N+1。**

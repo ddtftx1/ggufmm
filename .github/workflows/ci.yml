@@ -84,6 +84,9 @@ jobs:
       - name: v0.4.2 修复回归（TTY 进度 / CLI 计数 / lmarun 路径）
         run: python tests/test_v042_fixes.py
 
+      - name: 依赖补全（deps / --with-deps / TUI p）
+        run: python tests/test_depends.py
+
       - name: 取消立即生效 + 自动清理
         run: python tests/test_cancel_fast.py
       - name: lmarun 参数合规

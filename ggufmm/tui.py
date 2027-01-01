@@ -73,6 +73,7 @@ HELP_TEXT = [
     ("  a", "标记当前列表全部（文件层）"),
     ("  c", "清空标记"),
     ("  d", "打开下载设置页（有标记则批量）"),
+    ("  p", "依赖补全（模型缺 vae/text_encoder/mmproj 时列候选）"),
     ("  Esc（下载中）", "立即中断，并自动删除本次残留"),
     ("  r", "更新索引（先进来源设置页：默认源 / 自定义链接）"),
     ("  s", "设置（更新索引 / 打开仓库与主页）"),
@@ -248,6 +249,11 @@ class App:
 
         #: 取消下载后询问「是否删除残留」的中间态
         self.confirm_purge = False
+        #: 依赖补全页（p 打开）：模型缺槽位时列出候选补全包
+        self.deps_setup = False
+        self.deps_rows: list = []      # [(slot, repo_id, file, model)]
+        self.deps_cursor = 0
+        self.deps_repo = ""
         #: 记住被取消的任务，供清理确认使用
         self.cancelled_tasks: list[DownloadTask] = []
 
@@ -789,6 +795,72 @@ class App:
         self.close_download_setup()
         self.download_current(url=url, override=targets)
 
+    # ------------------------------------------------------ 依赖补全
+    def _deps_for_current(self):
+        """当前模型（量化层用 self.repo）的候选补全包。"""
+        repo = self.repo or self.deps_repo
+        if not repo:
+            return None, []
+        hit = self.catalog.find_model(repo)
+        if not hit:
+            return None, []
+        _, model = hit
+        if not getattr(model, "deps_known", False):
+            return model, []
+        from . import depends
+        groups = depends.candidates(self.catalog, self.cfg, model, limit=3)
+        rows = []
+        for slot, cands in groups:
+            for r in cands:
+                for f in depends.pick_files(r["files"], 2):
+                    rows.append((slot, r["repo_id"], f, model))
+        return model, rows
+
+    def open_deps_setup(self) -> None:
+        """依赖补全页：模型缺 vae/text_encoder/mmproj 时列出候选。"""
+        if self.job and not self.job.done:
+            self.status = "已有下载在进行中"
+            return
+        if self.level not in (LEVEL_QUANTS, LEVEL_FILES):
+            self.status = "在模型/量化层才能看依赖补全"
+            return
+        self.deps_repo = self.repo
+        model, rows = self._deps_for_current()
+        if model is None:
+            self.status = "没有当前模型"
+            return
+        if not getattr(model, "deps_known", False):
+            self.status = "这份 catalog 没有依赖信息"
+            return
+        if not model.missing_slots():
+            self.status = "这个模型不缺依赖"
+            return
+        if not rows:
+            self.status = "依赖索引里没找到候选（缺 %s）" % "+".join(model.missing_slots())
+            return
+        self.deps_rows = rows
+        self.deps_cursor = 0
+        self.deps_setup = True
+        self.status = "依赖补全：选择候选文件，Enter 下载"
+
+    def close_deps_setup(self) -> None:
+        self.deps_setup = False
+        self.deps_rows = []
+        self.deps_cursor = 0
+        self.deps_repo = ""
+        self.swallow = 1
+
+    def start_deps_download(self) -> None:
+        """依赖补全页按 Enter：下载选中的候选文件。"""
+        if not self.deps_rows:
+            self.close_deps_setup()
+            return
+        cur = max(0, min(self.deps_cursor, len(self.deps_rows) - 1))
+        slot, repo, f, _model = self.deps_rows[cur]
+        items = [(repo, f)]
+        self.close_deps_setup()
+        self.download_current(override=items)
+
     # ---------------------------------------------------------- 下载
     def selected_files(self) -> list[tuple[str, CatalogFile]]:
         if self.marks and self.repo:
@@ -1144,6 +1216,14 @@ def draw(stdscr: curses.window, app: App) -> None:
 
     if app.confirm_purge:
         _draw_confirm_purge(stdscr, h, w, app)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
+    if getattr(app, "deps_setup", False):
+        _draw_deps_setup(stdscr, h, w, app)
         try:
             stdscr.refresh()
         except curses.error:
@@ -1602,6 +1682,35 @@ def _draw_progress(stdscr: curses.window, h: int, w: int, app: App) -> None:
     _add(stdscr, h - 1, 0, pad(keys, usable), usable, curses.A_REVERSE)
 
 
+def _draw_deps_setup(stdscr: curses.window, h: int, w: int, app: App) -> None:
+    """依赖补全页：模型缺槽位时列出候选补全文件。"""
+    usable = w - 1
+    _add(stdscr, 0, 0, pad("依赖补全 · %s" % app.deps_repo, usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+    rows = app.deps_rows
+    if not rows:
+        _add(stdscr, 2, 2, "（没有候选）", usable - 2, curses.A_DIM)
+    body_h = max(1, h - 4)
+    cur = getattr(app, "deps_cursor", 0)
+    start = 0
+    if cur >= body_h:
+        start = cur - body_h + 1
+    for i in range(body_h):
+        idx = start + i
+        if idx >= len(rows):
+            break
+        slot, repo, f, _model = rows[idx]
+        name = f.file_name or f.path
+        right = human_size(f.size)
+        mark = "» " if idx == cur else "  "
+        left = "%-11s %s" % (slot, name)
+        line = "%s%s  %s  %s" % (mark, left, repo.split("/")[0], right)
+        attr = curses.A_REVERSE if idx == cur else 0
+        _add(stdscr, 2 + i, 0, pad(truncate(line, usable), usable), usable, attr)
+    _add(stdscr, h - 1, 0, pad(" ↑↓选择  Enter下载  Esc返回", usable), usable,
+         curses.A_REVERSE)
+
+
 def _draw_picker(stdscr: curses.window, h: int, w: int, app: App) -> None:
     """分类筛选菜单。"""
     usable = w - 1
@@ -1750,6 +1859,19 @@ def _handle_key(app: App, ch: int) -> bool:
                 app.idx_url = app.idx_url[:-1]
             elif 32 <= ch < 127:
                 app.idx_url = app.idx_url + chr(ch)
+        return True
+
+    # ---- 依赖补全页 ----
+    if getattr(app, "deps_setup", False):
+        if ch in (curses.KEY_UP, ord("k")):
+            app.deps_cursor = max(0, app.deps_cursor - 1)
+        elif ch in (curses.KEY_DOWN, ord("j")):
+            app.deps_cursor = min(len(app.deps_rows) - 1, app.deps_cursor + 1)
+        elif ch in (10, 13, curses.KEY_ENTER):
+            app.start_deps_download()
+        elif ch in (27, ord("q"), ord("Q")):
+            app.status = "已取消依赖补全"
+            app.close_deps_setup()
         return True
 
     # ---- 下载设置页 ----
@@ -1963,6 +2085,10 @@ def _handle_key(app: App, ch: int) -> bool:
         app.marks.clear()
         app.status = "已清空标记"
         app.rebuild()
+        return True
+
+    if ch == ord("p"):
+        app.open_deps_setup()
         return True
 
     if ch == ord("d"):

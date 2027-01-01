@@ -99,6 +99,11 @@ def _skip_raw(mm, i: int) -> int:
 _TOKEN_RE = re.compile(rb'"(?:[^"\\]|\\.)*"|[{}\[\]]')
 
 
+def skip_value(mm, i: int) -> int:
+    """公开版：纯字节级跳过一个 JSON 值，返回结束字节下标。"""
+    return _skip_raw(mm, i)
+
+
 def top_level_ranges(mm) -> dict:
     """顶层每个字段的值在 mmap 里的字节区间：{key: (start, end)}。
 
