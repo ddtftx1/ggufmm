@@ -586,7 +586,8 @@ class CatalogIndex:
             "SELECT id FROM families WHERE name=? LIMIT 1", (str(name),)).fetchone()
         return int(row[0]) if row else None
 
-    def select_models(self, flt, family_name: str | None = None) -> list[ModelSummary]:
+    def select_models(self, flt, family_name: str | None = None, *,
+                     limit: int | None = None, offset: int = 0) -> list[ModelSummary]:
         """按 query.Filter 语义用 SQL 筛模型（与 query.model_has_match 对齐）。"""
         conds: list[str] = []
         args: list[Any] = []
@@ -630,9 +631,9 @@ class CatalogIndex:
         kw = (flt.keyword or "").strip().lower()
         if kw:
             klike = "%" + _escape_like(kw) + "%"
-            fkw = ("(LOWER(f.path) LIKE ? ESCAPE '\\' "
-                   "OR LOWER(f.file_name) LIKE ? ESCAPE '\\' "
-                   "OR LOWER(m.repo_id) LIKE ? ESCAPE '\\')")
+            fkw = ("(f.path LIKE ? ESCAPE '\\' "
+                   "OR f.file_name LIKE ? ESCAPE '\\' "
+                   "OR m.repo_id LIKE ? ESCAPE '\\')")
             base = " ".join(file_terms + [fkw])
             exists_kw = ("EXISTS (SELECT 1 FROM files f WHERE f.model_id = m.id "
                          "AND " + base + ")")
@@ -640,7 +641,7 @@ class CatalogIndex:
                 exists_no_kw = ("EXISTS (SELECT 1 FROM files f "
                                 "WHERE f.model_id = m.id AND "
                                 + " AND ".join(file_terms) + ")")
-                conds.append("((LOWER(m.repo_id) LIKE ? ESCAPE '\\' "
+                conds.append("((m.repo_id LIKE ? ESCAPE '\\' "
                              "AND " + exists_no_kw + ")"
                              " OR " + exists_kw + ")")
                 args.append(klike)                     # repo match
@@ -648,7 +649,7 @@ class CatalogIndex:
                 args.extend(file_args)                  # exists_kw file terms
                 args.extend([klike, klike, klike])      # fkw 3 个占位
             else:
-                conds.append("(LOWER(m.repo_id) LIKE ? ESCAPE '\\' "
+                conds.append("(m.repo_id LIKE ? ESCAPE '\\' "
                              "OR " + exists_kw + ")")
                 args.extend([klike, klike, klike, klike])
         elif file_terms:
@@ -661,8 +662,83 @@ class CatalogIndex:
         if conds:
             sql += " WHERE " + " AND ".join(conds)
         sql += " ORDER BY m.id"
-        cur = self._conn.execute(sql, args)
+        extra: list[Any] = []
+        if limit is not None:
+            sql += " LIMIT ?"
+            extra.append(int(limit))
+            if offset:
+                sql += " OFFSET ?"
+                extra.append(int(offset))
+        cur = self._conn.execute(sql, args + extra)
         return [_row_to_model(r) for r in cur]
+
+    def count_models_matching(self, flt, family_name: str | None = None) -> int:
+        """同 select_models 的条件，只数个数（TUI 分页标题用）。"""
+        conds: list[str] = []
+        args: list[Any] = []
+        if family_name:
+            fid = self.family_id_of_name(family_name)
+            if fid is None:
+                return 0
+            conds.append("m.family_id = ?")
+            args.append(fid)
+        cap = (flt.capability or "").strip().lower()
+        if cap:
+            conds.append("m.capability = ?")
+            args.append(cap)
+        arch = (flt.arch or "").strip().lower()
+        if arch:
+            conds.append("(',' || LOWER(m.arch) || ',') LIKE ?")
+            args.append("%," + _escape_like(arch) + ",%")
+        op = (flt.openness or "").strip().lower()
+        if op:
+            conds.append("m.openness = ?")
+            args.append(op)
+        fam = (flt.family or "").strip().lower()
+        if fam:
+            conds.append("m.family_id IN (SELECT id FROM families "
+                         "WHERE LOWER(name) LIKE ? ESCAPE '\\')")
+            args.append("%" + _escape_like(fam) + "%")
+        file_terms: list[str] = []
+        file_args: list[Any] = []
+        if flt.gguf_only:
+            file_terms.append("f.kind = 'gguf'")
+        if flt.kind:
+            file_terms.append("f.kind = ?")
+            file_args.append(str(flt.kind))
+        if flt.quant:
+            file_terms.append("UPPER(f.quant_label) = ?")
+            file_args.append(str(flt.quant).strip().upper())
+        kw = (flt.keyword or "").strip()
+        if kw:
+            klike = "%" + _escape_like(kw) + "%"
+            fkw = ("(f.path LIKE ? ESCAPE '\\' "
+                   "OR f.file_name LIKE ? ESCAPE '\\' "
+                   "OR m.repo_id LIKE ? ESCAPE '\\')")
+            base = " ".join(file_terms + [fkw])
+            exists_kw = ("EXISTS (SELECT 1 FROM files f WHERE f.model_id = m.id "
+                         "AND " + base + ")")
+            if file_terms:
+                exists_no_kw = ("EXISTS (SELECT 1 FROM files f "
+                                "WHERE f.model_id = m.id AND "
+                                + " AND ".join(file_terms) + ")")
+                conds.append("(m.repo_id LIKE ? ESCAPE '\\' "
+                             "OR " + exists_kw + ")")
+                args.append(klike)
+                args.extend(file_args)
+                args.extend([klike, klike, klike])
+            else:
+                conds.append("(m.repo_id LIKE ? ESCAPE '\\' OR " + exists_kw + ")")
+                args.extend([klike, klike, klike, klike])
+        elif file_terms:
+            conds.append(
+                "EXISTS (SELECT 1 FROM files f WHERE f.model_id = m.id AND "
+                + " AND ".join(file_terms) + ")")
+            args.extend(file_args)
+        sql = "SELECT COUNT(*) FROM models m"
+        if conds:
+            sql += " WHERE " + " AND ".join(conds)
+        return int(self._conn.execute(sql, args).fetchone()[0])
 
     def family_ids_matching(self, flt) -> set[int]:
         return {s.family_id for s in self.select_models(flt)}
@@ -985,8 +1061,13 @@ class IndexedCatalog:
     def family_names(self) -> list[str]:
         return [f.name for f in self.families]
 
-    def select_models(self, flt, family_name: str | None = None):
-        return self._index.select_models(flt, family_name=family_name)
+    def select_models(self, flt, family_name: str | None = None, *,
+                     limit: int | None = None, offset: int = 0):
+        return self._index.select_models(flt, family_name=family_name,
+                                         limit=limit, offset=offset)
+
+    def count_models_matching(self, flt, family_name: str | None = None) -> int:
+        return self._index.count_models_matching(flt, family_name=family_name)
 
     def pair(self, summary):
         return self._family_of(summary.family_id), IndexedModel(self._index, summary)

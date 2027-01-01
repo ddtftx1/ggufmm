@@ -2,6 +2,68 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.5.1] — 2027-01-02
+
+**大目录 TUI：进 4.4 万模型的家族从 5~6 秒降到 0.02s；搜索不再是盲打。**
+
+### 现象
+
+用户：进 Qwen 这种大分区要等很久，搜索也很卡，按下去没反应，必须盲打。
+（实测本机 4.4 万模型 / 24 万文件：进 Qwen 模型层 4.5s，搜 `qwen3.8` 6.1s、
+搜无命中（`zzzz`）5.4s。）
+
+### 三个根因
+
+| # | 在哪 | 问题 |
+|---|---|---|
+| 1 | `tui.App.rebuild` 模型层 | `select_models()` 把 4.4 万 `ModelSummary` 全 materialize，每行还 `json.loads(series)` + `json.loads(deps)`（85k 次 json，4.7s）。 |
+| 2 | `tui._handle_key` 搜索/筛选 | 同步执行 `apply_search()`→`rebuild()`，这时 curses 还没重画——屏幕 5~6 秒什么都不变，只能盲打。 |
+| 3 | `catindex.select_models` keyword | 条件里套了 `LOWER(f.path) LIKE ...`，SQLite 用不上索引；无命中时要扫 384 万条 files（6.5s）。 |
+
+### 做法
+
+**1）模型层分页（`MODEL_PAGE = 200`）**
+
+* `catindex.select_models(..., limit=None, offset=0)` —— SQL 末尾 `LIMIT ? OFFSET ?`。
+* `IndexedCatalog.select_models` 透传；新增 `count_models_matching(flt, family_name)`（判分页用）。
+* `tui.rebuild()` 模型层：`select_models(..., limit=201, offset=page*200)` →
+  多取 1 行判有没有下一页；无 keyword 时顺手 `count_models_matching` 取总数
+  （0.01s；有 keyword 时不数，扫全表太贵）。
+* 按键：`[` 上一页 / `]` 下一页；`PgDn` 翻到行尾自动下一页。
+  面包屑加「第 N 页」，状态行右侧显示「第 N 页 / 共 M 个模型」。
+* 进 / 出家族时 `page` 归 0；搜索/筛选也归 0。从量化层 back 回模型层保留页码。
+
+**2）搜索/筛选先画帧再干活**
+
+* 新增 `App.busy_text` + `_draw_busy()`「ggufmm · 处理中」页。
+* 新增 `App.pending_work`：`_handle_key` 只记录闭包就返回；主循环先 `draw()`
+  这一帧（所以用户立刻看到「正在搜索…」），再跑闭包。
+* 搜索 Enter / Esc、筛选确认 / F 清除，全部改走 `pending_work`。
+* **搜索框终于画出来了**：之前 `app.searching=True` 时没有任何渲染，用户看不到
+  自己打的字。现在最后一行变成 `/ 关键字_`（光标闪烁）。
+
+**3）去掉 keyword 条件里的 LOWER(...)**
+
+* SQLite 的 `LIKE` 对 ASCII 本就大小写不敏感（`'ABC' LIKE 'abc'` → 1），
+  而 `repo_id` / `file_name` / `path` 都是 ASCII。去掉三层 `LOWER()` 后：
+  `qwen3.8` 0.11s，无命中 6.1s → 2.7s（EXISTS 那部分）。
+
+### 实测（本机 23.9 万模型）
+
+| 操作 | 修前 | 修后 |
+|---|---|---|
+| 进 Qwen（4.46 万模型） | 4.5s | **0.02~0.09s** |
+| 翻页 | — | 0.02s |
+| 搜索 `qwen3.8` | 6.1s | **0.11s**（只取 200 行）|
+| 搜索无命中 | 5.4s | 3.3s（还是要扫，但先弹「正在搜索…」）|
+| 按 Enter 到有反馈 | 5~6s 无反应 | **立刻**（busy 页）|
+
+### 测试
+
+新增 `tests/test_tui_big.py`（31 项）：分页 API、去 LOWER 后大小写仍不敏感、
+TUI 只取一页 / 翻页 / `[` `]` 按键 / pending_work / busy 渲染 / 搜索框渲染。
+全部 21 套通过。
+
 ## [0.5.0] — 2027-01-01
 
 **依赖补全：缺 vae / text_encoder / mmproj 的模型，现在能直接看到候选并下载。**

@@ -54,6 +54,8 @@ LEVEL_FILES = "files"
 
 #: 量化标签列的固定宽度，保证描述纵向对齐
 QUANT_TAG_WIDTH = 12
+#: 模型层每页吐多少行（4.4 万模型的家族一次全超出来要 5~6 秒）
+MODEL_PAGE = 200
 
 HELP_TEXT = [
     ("ggufmm 帮助", ""),
@@ -64,6 +66,7 @@ HELP_TEXT = [
     ("  ↑ ↓ / k j", "上下移动"),
     ("  PgUp / PgDn", "翻页"),
     ("  g / G", "跳到首行 / 末行"),
+    ("  [ / ]", "模型层上一页 / 下一页（每页 %d 条）"),
     ("", ""),
     ("操作", ""),
     ("  /", "搜索（当前层过滤，Esc 取消）"),
@@ -212,6 +215,13 @@ class App:
         self.rows: list[Row] = []
         self.cursor = 0
         self.offset = 0
+        #: 模型层分页（一次只取 MODEL_PAGE 行，翻页用 [ ] / PgDn）
+        self.page = 0
+        self.page_has_next = False
+        self.page_total: int | None = None
+        #: 需要“先画一帧再跑”的阻塞操作（搜索、筛选）
+        self.pending_work = None
+        self.busy_text = ""
         self.marks: set[str] = set()      # (repo|path) 形式
 
         self.job: DownloadJob | None = None
@@ -563,12 +573,25 @@ class App:
                 rows.append(Row(label, right, fam))
 
         elif self.level == LEVEL_MODELS:
-            # 进入某个家族后：把家族名下推给 SQL，别把 5 万个模型全捞回来再过滤
-            if self.family and callable(getattr(cat, "select_models", None)):
-                pairs = [cat.pair(s) for s in cat.select_models(
-                    self.filter, family_name=self.family)]
+            # 进入某个家族后：把家族名下推给 SQL，且只取一页
+            if callable(getattr(cat, "select_models", None)):
+                off = max(0, self.page) * MODEL_PAGE
+                sums = cat.select_models(
+                    self.filter, family_name=self.family or None,
+                    limit=MODEL_PAGE + 1, offset=off)
+                self.page_has_next = len(sums) > MODEL_PAGE
+                pairs = [cat.pair(x) for x in sums[:MODEL_PAGE]]
+                # 总数：无关键词时 COUNT 很便宜；带关键词会扫全表，不算
+                cnt = getattr(cat, "count_models_matching", None)
+                if cnt is not None and not self.filter.keyword:
+                    self.page_total = cnt(self.filter,
+                                         family_name=self.family or None)
+                else:
+                    self.page_total = None
             else:
                 pairs = list_models(cat, self.filter)
+                self.page_has_next = False
+                self.page_total = len(pairs)
             for fam, m in pairs:
                 if self.family and fam.name != self.family:
                     continue
@@ -642,6 +665,25 @@ class App:
     def _key(repo: str, path: str) -> str:
         return f"{repo}|{path}"
 
+    # ---------------------------------------------------------- 分页
+    def next_page(self) -> bool:
+        """模型层：下一页。"""
+        if self.level != LEVEL_MODELS or not self.page_has_next:
+            return False
+        self.page += 1
+        self.cursor = 0
+        self.rebuild()
+        return True
+
+    def prev_page(self) -> bool:
+        """模型层：上一页。"""
+        if self.level != LEVEL_MODELS or self.page <= 0:
+            return False
+        self.page -= 1
+        self.cursor = 0
+        self.rebuild()
+        return True
+
     # ---------------------------------------------------------- 面包屑
     def crumbs(self) -> list[str]:
         parts = ["全部模型"]
@@ -651,6 +693,8 @@ class App:
             parts.append(self.repo.split("/")[-1])
         if self.quant:
             parts.append(self.quant)
+        if self.level == LEVEL_MODELS and (self.page > 0 or self.page_has_next):
+            parts.append("第 %d 页" % (self.page + 1))
         return parts
 
     # ---------------------------------------------------------- 导航
@@ -664,6 +708,7 @@ class App:
             self.family = getattr(row.payload, "name", row.label)
             self.level = LEVEL_MODELS
             self.cursor = 0
+            self.page = 0
             self.rebuild()
 
         elif self.level == LEVEL_MODELS:
@@ -698,12 +743,13 @@ class App:
             self.level = LEVEL_MODELS
             self.repo = ""
             self.cursor = 0
-            self.rebuild()
+            self.rebuild()          # 保留 page：从哪页进去就回哪页
             return True
         if self.level == LEVEL_MODELS:
             self.level = LEVEL_FAMILIES
             self.family = ""
             self.cursor = 0
+            self.page = 0
             self.rebuild()
             return True
         return False
@@ -1132,6 +1178,7 @@ class App:
         self.picking = False
         self.swallow = 1
         self.cursor = 0
+        self.page = 0
         self.rebuild()
         if key:
             self.status = f"已按 {self.pick_kind} = {key} 筛选 → {len(self.rows)} 项"
@@ -1149,6 +1196,7 @@ class App:
             # 家族层不用 keyword，改用本身名字过滤：直接过滤 rows
         else:
             self.filter = Filter(keyword=kw, **keep)
+        self.page = 0
         self.rebuild()
         if self.level == LEVEL_FAMILIES and kw:
             self.rows = [r for r in self.rows if kw.lower() in r.label.lower()]
@@ -1254,6 +1302,14 @@ def draw(stdscr: curses.window, app: App) -> None:
             pass
         return
 
+    if app.busy_text:
+        _draw_busy(stdscr, h, w, app)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
     if app.fatal:
         _draw_fatal(stdscr, h, w, app)
         try:
@@ -1301,13 +1357,23 @@ def draw(stdscr: curses.window, app: App) -> None:
         info = f"缓存 {app.cfg.cache_ttl_days:g}天"
         if app.fetch:
             info = f"{app.fetch.origin_label} · " + info
+        if app.level == LEVEL_MODELS and (app.page > 0 or app.page_has_next):
+            total = (f" / 共 {app.page_total} 个模型" if app.page_total
+                     else " / …, ]下一页")
+            info = f"第 {app.page + 1} 页{total} · " + info
         _add(stdscr, top, 0, two_col(app.status, info, usable), usable, curses.A_DIM)
         top += 1
 
-    # ---- 快捷键行 ----
+    # ---- 搜索输入框 / 快捷键行 ----
     if top < h:
-        keys = _key_hint(app)
-        _add(stdscr, top, 0, pad(keys, usable), usable, curses.A_REVERSE)
+        if app.searching:
+            caret = "_" if (app.tick // 4) % 2 == 0 else " "
+            bar = " / " + app.search_buf + caret
+            _add(stdscr, top, 0, pad(truncate(bar, usable), usable),
+                 usable, curses.A_REVERSE | curses.A_BOLD)
+        else:
+            keys = _key_hint(app)
+            _add(stdscr, top, 0, pad(keys, usable), usable, curses.A_REVERSE)
 
     try:
         stdscr.refresh()
@@ -1350,6 +1416,8 @@ def _key_hint(app: App) -> str:
         if app.filter.openness:
             bits.append(openness_label(app.filter.openness))
         return f" 筛选中[{'/'.join(bits)}] F清除" + tail
+    if app.level == LEVEL_MODELS and (app.page > 0 or app.page_has_next):
+        return " Enter进入 [ ]翻页 ←返回" + tail
     return " Enter进入 ←返回 ↑↓移动" + tail
 
 
@@ -1682,6 +1750,17 @@ def _draw_progress(stdscr: curses.window, h: int, w: int, app: App) -> None:
     _add(stdscr, h - 1, 0, pad(keys, usable), usable, curses.A_REVERSE)
 
 
+def _draw_busy(stdscr: curses.window, h: int, w: int, app: App) -> None:
+    """阻塞操作（搜索/筛选）前的“稍等”页——不然按下去像没反应。"""
+    usable = w - 1
+    _add(stdscr, 0, 0, pad("ggufmm · 处理中", usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+    _add(stdscr, max(2, h // 2 - 1), 2,
+         truncate("  " + (app.busy_text or "正在筛选…"), usable - 4),
+         usable - 4, curses.A_BOLD)
+    _add(stdscr, h - 1, 0, pad(" 请稍等…", usable), usable, curses.A_REVERSE)
+
+
 def _draw_deps_setup(stdscr: curses.window, h: int, w: int, app: App) -> None:
     """依赖补全页：模型缺槽位时列出候选补全文件。"""
     usable = w - 1
@@ -1926,7 +2005,8 @@ def _handle_key(app: App, ch: int) -> bool:
         elif ch in (curses.KEY_DOWN, ord("j")):
             app.pick_cursor = min(len(app.pick_rows) - 1, app.pick_cursor + 1)
         elif ch in (10, 13, curses.KEY_ENTER):
-            app.apply_pick()
+            app.busy_text = "正在应用筛选…"
+            app.pending_work = app.apply_pick
         elif ch in (27, ord("q"), ord("Q")):
             app.picking = False
             app.status = "已取消筛选"
@@ -1971,12 +2051,20 @@ def _handle_key(app: App, ch: int) -> bool:
         if ch in (27,):                      # Esc
             app.searching = False
             app.search_buf = ""
-            app.filter = Filter()
-            app.rebuild()
-            app.status = "已取消搜索"
+            app.busy_text = "正在取消搜索…"
+
+            def _cancel_search():
+                app.filter = Filter()
+                app.page = 0
+                app.rebuild()
+                app.status = "已取消搜索"
+
+            app.pending_work = _cancel_search
         elif ch in (10, 13, curses.KEY_ENTER):
+            kw = app.search_buf.strip()
             app.searching = False
-            app.apply_search()
+            app.busy_text = f"正在搜索「{kw}」…" if kw else "正在清除搜索…"
+            app.pending_work = app.apply_search
         elif ch in (curses.KEY_BACKSPACE, 127, 8):
             app.search_buf = app.search_buf[:-1]
         elif 32 <= ch < 127:
@@ -2006,12 +2094,17 @@ def _handle_key(app: App, ch: int) -> bool:
 
     if ch in (ord("F"),):
         # Shift+F：一次清掉所有分类条件
-        app.filter.capability = ""
-        app.filter.arch = ""
-        app.filter.openness = ""
-        app.cursor = 0
-        app.rebuild()
-        app.status = f"已清除全部分类筛选 → {len(app.rows)} 项"
+        def _clear_filters():
+            app.filter.capability = ""
+            app.filter.arch = ""
+            app.filter.openness = ""
+            app.cursor = 0
+            app.page = 0
+            app.rebuild()
+            app.status = f"已清除全部分类筛选 → {len(app.rows)} 项"
+
+        app.busy_text = "正在清除筛选…"
+        app.pending_work = _clear_filters
         return True
 
     if ch in (ord("s"),):
@@ -2040,7 +2133,20 @@ def _handle_key(app: App, ch: int) -> bool:
         return True
 
     if ch == curses.KEY_NPAGE:
+        if app.level == LEVEL_MODELS and app.cursor >= len(app.rows) - 1:
+            if app.next_page():
+                return True
         app.cursor = min(max(0, len(app.rows) - 1), app.cursor + 10)
+        return True
+
+    if ch == ord("]"):
+        if app.next_page():
+            app.status = f"第 {app.page + 1} 页"
+        return True
+
+    if ch == ord("["):
+        if app.prev_page():
+            app.status = f"第 {app.page + 1} 页"
         return True
 
     if ch == ord("g"):
@@ -2130,6 +2236,19 @@ def _main(stdscr: curses.window, app: App) -> int:
             # 起后台线程 + 切到独立进度页（主循环继续转，界面不会卡死）
             app.pending_refresh = False
             app.start_catalog_refresh()
+            continue
+
+        if app.pending_work is not None:
+            # 先用“处理中”页把这一帧画了，再跑阻塞活（搜索/筛选）。
+            # 不这么做的话，用户按下 Enter 后屏幕 5~6 秒毫无动静。
+            work = app.pending_work
+            app.pending_work = None
+            try:
+                work()
+            except Exception:
+                log.exception("pending_work 异常")
+            finally:
+                app.busy_text = ""
             continue
 
         try:
