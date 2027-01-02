@@ -90,6 +90,9 @@ jobs:
       - name: 大目录 TUI（分页 / 搜索不卡）
         run: python tests/test_tui_big.py
 
+      - name: 搜索返回 / 下载源 / 分片快路径
+        run: python tests/test_v053_search_base.py
+
       - name: 取消立即生效 + 自动清理
         run: python tests/test_cancel_fast.py
       - name: lmarun 参数合规

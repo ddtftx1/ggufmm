@@ -120,38 +120,112 @@ def _quarantine(path: Path, reason: str) -> None:
 # 再按字节拼回一份完整 catalog.json。合并用字节拷贝，不整体反序列化（手机 OOM）。
 
 
-def peek_split(path: Path) -> dict | None:
-    """如果是分片索引（split:true），返回 {"parts": [...], "part_count": N}；否则 None。"""
+def _top_key_pos(mm, key: bytes, start: int = 0):
+    """找顶层键 "key": 的引号位置；找不到返回 None。
+
+    只看「这一行前面只有空白」的匹配（json.dumps(indent=1) 顶层缩进 1 格，
+    嵌套对象的键缩进更深），避免命中 tags 里同名的字符串或被嵌套的键。
+    """
+    pat = b'"' + key + b'":'
+    pos = start
+    while True:
+        i = mm.find(pat, pos)
+        if i < 0:
+            return None
+        nl = mm.rfind(b"\n", max(0, i - 64), i)
+        head = mm[(nl + 1 if nl >= 0 else 0):i]
+        if not head.strip(b" \t"):
+            return i
+        pos = i + 1
+
+
+def _json_value_after(mm, i: int, limit: int = 4 << 20):
+    """从 i（键的引号位置）出发，解出该键的小 JSON 值（parts/part_count 这类）。"""
+    j = mm.find(b":", i)
+    if j < 0:
+        return None
+    j += 1
+    while j < len(mm) and mm[j:j + 1] in (b" ", b"\t", b"\r", b"\n"):
+        j += 1
+    chunk = bytes(mm[j:j + limit]).decode("utf-8", "replace")
     try:
+        val, _end = json.JSONDecoder().raw_decode(chunk)
+        return val
+    except ValueError:
+        return None
+
+
+def peek_split(path: Path) -> dict | None:
+    """如果是分片索引（split:true），返回 {"parts": [...], "part_count": N}；否则 None。
+
+    快路径：不再 top_level_ranges 全盘扫（1.7GB 上要几分钟），改用
+    mm.find 定位顶层 "split": / "part_count": / "parts": 三个键。
+    """
+    try:
+        # 分片索引只是「family 名 + 计数 + parts 列表」的小文件（几十~几百 KB）；
+        # 完整 catalog 动辄上百 MB。先按大小排掉大文件，省掉整盘找 "split": 的 9s。
+        if path.stat().st_size > (8 << 20):
+            return None
         with open(path, "rb") as fh:
             mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
             try:
-                rng = jsonstream.top_level_ranges(mm)
-                if "split" not in rng:
+                i = _top_key_pos(mm, b"split")
+                if i is None:
                     return None
-                a, b = rng["split"]
-                if mm[a:b].strip() not in (b"true", b"1"):
+                j = mm.find(b":", i) + 1
+                while j < len(mm) and mm[j:j + 1] in (b" ", b"\t", b"\r", b"\n"):
+                    j += 1
+                if not (mm[j:j + 4] == b"true" or mm[j:j + 1] == b"1"):
                     return None
                 parts: list = []
-                if "parts" in rng:
-                    pa, pb = rng["parts"]
-                    try:
-                        parts = json.loads(mm[pa:pb].decode("utf-8"))
-                    except ValueError:
-                        parts = []
+                pi = _top_key_pos(mm, b"parts", i)
+                if pi is not None:
+                    val = _json_value_after(mm, pi)
+                    if isinstance(val, list):
+                        parts = val
                 pc = 0
-                if "part_count" in rng:
-                    ca, cb = rng["part_count"]
+                ci = _top_key_pos(mm, b"part_count", i)
+                if ci is not None:
+                    val = _json_value_after(mm, ci)
                     try:
-                        pc = int(mm[ca:cb].strip())
-                    except ValueError:
+                        pc = int(val or 0)
+                    except (TypeError, ValueError):
                         pc = 0
-                return {"parts": parts if isinstance(parts, list) else [],
-                        "part_count": pc or len(parts)}
+                return {"parts": parts, "part_count": pc or len(parts)}
             finally:
                 mm.close()
     except (OSError, ValueError):
         return None
+
+
+def _part_families_range(mm) -> tuple[int, int] | None:
+    """分片里 families 数组的 (start, end) 字节区间。
+
+    快路径：split_catalog.py 写分片时 families 是 payload 的最后一个键，
+    所以从顶层 "families" 一直量到文件尾就够了（不用 top_level_ranges 全盘扫
+    —— 1.9GB 的分片那要几分钟）。快路径不成立就回落到 top_level_ranges。
+    """
+    i = _top_key_pos(mm, b"families")
+    if i is not None:
+        j = mm.find(b":", i) + 1
+        while j < len(mm) and mm[j:j + 1] in (b" ", b"\t", b"\r", b"\n"):
+            j += 1
+        if mm[j:j + 1] == b"[":
+            # 结尾形如：... ] 换行 } 换行 —— 只倒着看字节，不复制整个分片
+            end = len(mm)
+            while end > j and mm[end - 1:end] in (b" ", b"\t", b"\r", b"\n"):
+                end -= 1
+            if mm[end - 1:end] == b"}":
+                end -= 1
+                while end > j and mm[end - 1:end] in (b" ", b"\t", b"\r", b"\n"):
+                    end -= 1
+            if mm[end - 1:end] == b"]":
+                return j, end
+    try:
+        rng = jsonstream.top_level_ranges(mm)
+    except ValueError:
+        return None
+    return rng.get("families")
 
 
 def merge_split_parts(index_path: Path, part_paths: list[Path], out_path: Path) -> None:
@@ -186,10 +260,10 @@ def merge_split_parts(index_path: Path, part_paths: list[Path], out_path: Path) 
                     with open(p, "rb") as pfh:
                         pmm = mmap.mmap(pfh.fileno(), 0, access=mmap.ACCESS_READ)
                         try:
-                            prng = jsonstream.top_level_ranges(pmm)
-                            if "families" not in prng:
+                            frange = _part_families_range(pmm)
+                            if frange is None:
                                 continue
-                            fa, fb = prng["families"]
+                            fa, fb = frange
                             inner = pmm[fa:fb].strip()
                             if inner[:1] != b"[" or inner[-1:] != b"]":
                                 raise ValueError("分片 families 不是数组：%s" % p.name)
@@ -278,6 +352,18 @@ def load_catalog_file(path: Path, *, origin: str = "cache",
         return catindex.load_indexed_catalog(path, origin=origin,
                                             progress=on_index)
     return Catalog.from_json(_read_json(path), origin=origin)
+
+
+def _file_sha256(path: Path) -> str:
+    """整文件 sha256（分片落盘后校验用）。"""
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        while True:
+            buf = fh.read(4 << 20)
+            if not buf:
+                break
+            h.update(buf)
+    return h.hexdigest()
 
 
 class CatalogStore:
@@ -490,11 +576,17 @@ class CatalogStore:
             name = str((item or {}).get("file") or "")
             if not name or "/" in name or ".." in name:
                 raise ValueError(f"分片文件名非法：{name!r}")
-            dest = index_part.with_name("catalog.part-" + name.split("catalog.part-")[-1])
+            suffix = name.split("catalog.part-")[-1]
+            # 名字要和 split_part_paths() 的约定一致（catalog.json.part-0001.json），
+            # 否则 purge_catalog_partial 找不到它们，取消/失败后残留不清。
+            dest = index_part.with_name(index_part.name + "-" + suffix)
             want_size = int((item or {}).get("size") or 0)
+            want_sha = str((item or {}).get("sha256") or "").strip().lower()
             if dest.exists() and want_size and dest.stat().st_size == want_size:
-                out.append(dest)
-                continue
+                if not want_sha or _file_sha256(dest) == want_sha:
+                    out.append(dest)
+                    continue
+                log.warning("分片缓存 sha256 不符，重下：%s", dest.name)
             part_url = urljoin(base, name)
             if status:
                 status(f"正在拉取分片 {i}/{len(items)}：{name}")
@@ -506,8 +598,19 @@ class CatalogStore:
 
             self.http.download_file(part_url, dest, expected_size=want_size or None,
                                     progress=on_prog)
+            if want_sha:
+                got = _file_sha256(dest)
+                if got != want_sha:
+                    try:
+                        dest.unlink()
+                    except OSError:
+                        pass
+                    raise ValueError(
+                        "分片 sha256 不符：%s（期望 %s…，实得 %s…）"
+                        % (name, want_sha[:12], got[:12]))
             out.append(dest)
         return out
+
 
     # ------------------------------------------------------------ 种子
     def _load_seed(self) -> FetchResult:

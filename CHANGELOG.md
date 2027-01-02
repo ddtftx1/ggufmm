@@ -2,6 +2,60 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.5.3] — 2027-01-02
+
+**搜索后按返回先关搜索；下载源可配；catalog 分片快路径。**
+
+### 一、搜索后退一层：先清搜索筛选，再按一次才回上一层
+
+用户反馈：进家族 → 搜索 → 进模型 → 退出来筛选还在 → 再退直接回家族页，
+而不是「关掉搜索结果」。
+
+| 位置 | 改动 |
+|---|---|
+| `tui.App.back()` | 当前层有搜索过滤（模型层 `filter.keyword`、家族层 `fam_kw`）时，
+先 `clear_search()` 清掉筛选、停在当前层；再按一次才真的往上退 |
+| `tui.App.has_search_filter()` / `clear_search()` | 新方法（只在模型/家族层算「有搜索」；
+量化/文件层里 keyword 不参与过滤，不拦） |
+| `fam_kw` | 家族层搜索关键字单独存（family 层不走 filter.keyword），
+面包屑显示 `搜「xx」` |
+| `q` 键 | 同口径：搜索挂着时先清搜索，不退出 |
+| Esc 取消搜索 | 顺手也清 `fam_kw` |
+
+### 二、下载源可配置（config.toml）
+
+之前下载链接 base 写死 `https://hf-mirror.com`；现在：
+
+```toml
+# config.toml
+download_base = ""   # 留空 = 跟随 catalog 的 endpoint（再不行 hf-mirror）
+```
+
+* 优先级：`cfg.download_base` → `catalog.endpoint` → `https://hf-mirror.com`
+* 环境变量 `GGUFMM_DOWNLOAD_BASE` 也能改
+* `ggufmm config` 打印 download_base；TUI 下载设置页的「默认源」跟着它走
+* 新增 `download.resolve_download_base()`；CLI/TUI 构造 Downloader 时传入
+
+### 三、catalog 分片（>1.9GB split 索引）快路径与修正
+
+* `peek_split()`：不再 `top_level_ranges` 全盘扫（1.7GB 上 ~9s），改成
+  mm.find 定位顶层 `split` / `part_count` / `parts`，并加 8MB 大小门（分片索引
+  只有几十~几百KB，完整 catalog 直接返回 None）。1.7GB 上 0.006s。
+* `merge_split_parts`：分片的 families 定位改快路径 `_part_families_range()`
+  （families 是 payload 最后一个键 → 从它量到文件尾巴，不再扫 1.9GB）；
+  倒着看字节不复制整个分片。
+* `_fetch_split_parts()`：
+  * 本地临时名改为 `catalog.json.part-0001.json`（跟 `split_part_paths()` 约定对齐，
+    否则取消/失败后 purge 找不到导处残留）
+  * 下载后校验 `parts[].sha256`（之前完全不验）；sha 不符删文件并报错
+  * 缓存里已有完整分片也要过 sha 验证
+
+### 测试
+
+新增 `tests/test_v053_search_base.py`（28 项）：搜索返回清筛选的完整序列、
+家族层 fam_kw、分类筛选不拦、download_base 优先级/config.toml/TUI 直链、
+peek_split 快路径。全部 22 套通过。
+
 ## [0.5.2] — 2027-01-02
 
 **修 lmarun 启动模型就秒退：加载了 $PREFIX/lib 里的旧 llama 库。**

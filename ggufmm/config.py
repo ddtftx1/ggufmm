@@ -23,6 +23,10 @@ DEFAULT_CATALOG_URL = (
     "https://github.com/ddtftx1/gguf-catalog/releases/latest/download/catalog.json"
 )
 
+#: 模型文件的下载源（拼 resolve 直链用）。默认走国内镜像；
+#: 国外/直连用户可在 config.toml 里改成 https://huggingface.co
+DEFAULT_DOWNLOAD_BASE = "https://hf-mirror.com"
+
 PACKAGE_DIR = Path(__file__).resolve().parent
 #: 内置种子（断网也能打开 TUI）
 SEED_CATALOG_PATH = PACKAGE_DIR / "data" / "seed_catalog.json"
@@ -54,6 +58,9 @@ class Config:
 
     #: 静态索引来源
     catalog_url: str = DEFAULT_CATALOG_URL
+    #: 模型文件下载源（resolve 直链的 base）。空 = 用 catalog 里的 endpoint，
+    #: 再不行回落 DEFAULT_DOWNLOAD_BASE。
+    download_base: str = ""
     #: 本地清单有效期（天）。未过期完全不联网。
     cache_ttl_days: float = 7.0
     #: 连接数固定 32，不可配置（见 net.CONNECTIONS）。
@@ -156,6 +163,7 @@ def load_config(explicit_path: str | os.PathLike[str] | None = None,
 
     cfg = Config(
         catalog_url=str(raw.get("catalog_url") or DEFAULT_CATALOG_URL),
+        download_base=str(raw.get("download_base") or ""),
         cache_ttl_days=_as_float(raw.get("cache_ttl_days"), "cache_ttl_days", 7.0),
         verify_mode=str(raw.get("verify_mode") or "quick").lower(),
         http_timeout=_as_float(raw.get("http_timeout"), "http_timeout", 30.0),
@@ -178,6 +186,8 @@ def load_config(explicit_path: str | os.PathLike[str] | None = None,
         cfg.cache_dir = Path(_expand(env["GGUFMM_CACHE_DIR"]))
     if env.get("GGUFMM_CATALOG_URL"):
         cfg.catalog_url = env["GGUFMM_CATALOG_URL"]
+    if env.get("GGUFMM_DOWNLOAD_BASE"):
+        cfg.download_base = env["GGUFMM_DOWNLOAD_BASE"]
     if env.get("GGUFMM_TTL_DAYS"):
         cfg.cache_ttl_days = float(env["GGUFMM_TTL_DAYS"])
     if env.get("GGUFMM_VERIFY_MODE"):
@@ -217,6 +227,10 @@ catalog_url = "https://github.com/ddtftx1/gguf-catalog/releases/latest/download/
 
 # 清单有效期（天）。未过期时启动完全不联网。
 cache_ttl_days = 7
+
+# 模型文件下载源（resolve 直链的 base）。留空 = 跟随 catalog 的 endpoint。
+# 国内默认 hf-mirror.com；直连用 https://huggingface.co
+download_base = ""
 
 # quick（magic + 大小）| strict（额外全量 sha256）
 verify_mode = "quick"

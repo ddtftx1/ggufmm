@@ -488,7 +488,9 @@ def cmd_get(args, cfg: Config) -> int:
     except (ValueError, OSError):
         old_handler = None
 
-    dl = Downloader(cfg, names=_names)
+    from .download import resolve_download_base
+    dl = Downloader(cfg, names=_names,
+                    base_url=resolve_download_base(cfg, _cat))
     print()
     interrupted = False
     report = None
@@ -804,6 +806,7 @@ def cmd_config(args, cfg: Config) -> int:
     print(f"model_dir        {cfg.model_dir}")
     print(f"cache_dir        {cfg.cache_dir}")
     print(f"catalog_url      {cfg.catalog_url}")
+    print(f"download_base    {cfg.download_base or '（跟随 catalog endpoint / 默认 hf-mirror.com）'}")
     print(f"cache_ttl_days   {cfg.cache_ttl_days:g}")
     print("connections      32（固定，不可配置）")
     print(f"verify_mode      {cfg.verify_mode}")

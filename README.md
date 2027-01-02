@@ -549,6 +549,10 @@ cache_dir = "~/.cache/ggufmm"
 catalog_url = "https://github.com/ddtftx1/gguf-catalog/releases/latest/download/catalog.json"
 cache_ttl_days = 7
 
+# 模型文件下载源（resolve 直链的 base）。留空 = 跟随 catalog 的 endpoint。
+# 国内默认 hf-mirror.com；直连用 https://huggingface.co
+download_base = ""
+
 verify_mode = "quick"        # quick | strict
 
 # 连接数固定 32，不提供配置项（见下方「下载连接数」）
@@ -566,6 +570,7 @@ tui_default = true
 | `GGUFMM_MODEL_DIR` | 模型目录 |
 | `GGUFMM_CACHE_DIR` | 缓存目录 |
 | `GGUFMM_CATALOG_URL` | 覆盖 catalog 地址 |
+| `GGUFMM_DOWNLOAD_BASE` | 覆盖下载源（如 https://huggingface.co） |
 | `GGUFMM_TTL_DAYS` | 缓存天数 |
 | `GGUFMM_VERIFY_MODE` | quick / strict |
 | `GGUFMM_HOME` | 启动器指向的程序目录 |

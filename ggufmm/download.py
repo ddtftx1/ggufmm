@@ -99,15 +99,27 @@ class DownloadReport:
         return any(t.status == STATUS_CANCELLED for t in self.tasks)
 
 
+def resolve_download_base(cfg, catalog=None) -> str:
+    """下载源优先级：cfg.download_base → catalog.endpoint → hf-mirror。"""
+    b = str(getattr(cfg, "download_base", "") or "").strip()
+    if b:
+        return b.rstrip("/")
+    ep = str(getattr(catalog, "endpoint", "") or "").strip()
+    if ep:
+        return ep.rstrip("/")
+    return "https://hf-mirror.com"
+
+
 class Downloader:
     def __init__(self, cfg: Config, http: HttpClient | None = None,
                  verify_mode: str | None = None,
-                 base_url: str = "https://hf-mirror.com",
+                 base_url: str | None = None,
                  names: NameIndex | None = None) -> None:
         self.cfg = cfg
         self.http = http or HttpClient(cfg.user_agent, cfg.http_timeout, cfg.max_retries)
         self.verify_mode = verify_mode or cfg.verify_mode
-        self.base_url = base_url
+        # base_url 传 None 才用 cfg → 保持测试里显式传 base_url 的行为
+        self.base_url = base_url or str(getattr(cfg, "download_base", "") or "").rstrip("/") or "https://hf-mirror.com"
         #: 文件名索引，用来判定是否需要加 owner 前缀消歧
         self.names = names or NameIndex()
 

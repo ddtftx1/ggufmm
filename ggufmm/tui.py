@@ -202,6 +202,8 @@ class App:
         self.filter = Filter()
         self.searching = False
         self.search_buf = ""
+        #: 家族层搜索的关键字（family 层不走 filter.keyword，这里单独记）
+        self.fam_kw = ""
         #: 分类筛选菜单（按 f 打开）
         self.picking = False
         self.pick_kind = ""       # "capability" | "arch" | "openness"
@@ -695,6 +697,8 @@ class App:
             parts.append(self.quant)
         if self.level == LEVEL_MODELS and (self.page > 0 or self.page_has_next):
             parts.append("第 %d 页" % (self.page + 1))
+        if self.has_search_filter():
+            parts.append("搜「%s」" % (self.filter.keyword or self.fam_kw))
         return parts
 
     # ---------------------------------------------------------- 导航
@@ -731,8 +735,39 @@ class App:
             # 不立即下载：先进下载设置页（默认源 / 自定义直链）
             self.open_download_setup()
 
+    def has_search_filter(self) -> bool:
+        """当前层是否挂着搜索过滤。
+
+        只在真正被搜索影响的两层算：模型层看 filter.keyword、家族层看 fam_kw。
+        量化/文件层里 keyword 不参与过滤（model_quants 忽略 keyword），
+        那两层按背退就是普通返回上一层，不要拦。
+        """
+        if self.level == LEVEL_MODELS:
+            return bool(self.filter.keyword)
+        if self.level == LEVEL_FAMILIES:
+            return bool(self.fam_kw)
+        return False
+
+    def clear_search(self) -> None:
+        """清掉搜索过滤（保留能力/架构/开源度筛选）。"""
+        self.filter.keyword = ""
+        self.fam_kw = ""
+        self.search_buf = ""
+        self.page = 0
+        self.cursor = 0
+        self.rebuild()
+        self.status = "已清除搜索过滤"
+
     def back(self) -> bool:
-        """返回上一层。返回 False 表示已在顶层。"""
+        """返回上一层。返回 False 表示已在顶层。
+
+        有搜索过滤时，第一次按「返回」先清掉搜索（回未筛选的列表），
+        再按一次才真的往上退一层 —— 否则搜索 → 进模型 → 退出来时
+        还挂着筛选，再退就直接跳回家族页，而不是关掉搜索结果。
+        """
+        if self.has_search_filter():
+            self.clear_search()
+            return True
         if self.level == LEVEL_FILES:
             self.level = LEVEL_QUANTS
             self.quant = ""
@@ -789,9 +824,14 @@ class App:
         self.start_catalog_refresh(url=url)
 
     # ------------------------------------------------------ 下载设置页
+    def download_base(self) -> str:
+        """下载源：config.download_base → catalog.endpoint → hf-mirror。"""
+        from .download import resolve_download_base
+        return resolve_download_base(self.cfg, self.catalog)
+
     def default_download_url(self, repo_id: str, f: CatalogFile) -> str:
         """默认直链：与 Downloader 的 base_url 一致。"""
-        return download_url(repo_id, f.path)
+        return download_url(repo_id, f.path, self.download_base())
 
     def open_download_setup(self) -> None:
         """文件层 Enter/单选 d 进入这里：选源之后才开始下载。"""
@@ -992,7 +1032,8 @@ class App:
             pj.message = pj.step
 
     def _worker(self, job: DownloadJob) -> None:
-        dl = Downloader(self.cfg, names=self.library.names)
+        dl = Downloader(self.cfg, names=self.library.names,
+                       base_url=self.download_base())
         # 供 request_cancel / cancel_progress 立即掐断在途连接
         self._active_dl = dl
 
@@ -1194,8 +1235,10 @@ class App:
         if self.level == LEVEL_FAMILIES:
             self.filter = Filter(keyword="", **keep)
             # 家族层不用 keyword，改用本身名字过滤：直接过滤 rows
+            self.fam_kw = kw
         else:
             self.filter = Filter(keyword=kw, **keep)
+            self.fam_kw = ""
         self.page = 0
         self.rebuild()
         if self.level == LEVEL_FAMILIES and kw:
@@ -2055,6 +2098,7 @@ def _handle_key(app: App, ch: int) -> bool:
 
             def _cancel_search():
                 app.filter = Filter()
+                app.fam_kw = ""
                 app.page = 0
                 app.rebuild()
                 app.status = "已取消搜索"
@@ -2072,6 +2116,11 @@ def _handle_key(app: App, ch: int) -> bool:
         return True
 
     if ch in (ord("q"),):
+        if app.has_search_filter():
+            # 和 back 同一口径：搜索还挂着时先关搜索，不会一按 q 就退出
+            app.busy_text = "正在清除搜索…"
+            app.pending_work = app.clear_search
+            return True
         if app.level == LEVEL_FAMILIES and not app.marks:
             return False
         if app.marks:
