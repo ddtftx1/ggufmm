@@ -328,9 +328,24 @@ ggufmm            # 或 ggufmm tui
 | `c` | 清空标记 |
 | `d` | 下载设置（有标记则批量） |
 | `r` | 更新索引（进「索引来源」设置页） |
+| `s` | 设置页（下载源切换 / 手动更新索引 / 外链） |
 | `?` `i` | 帮助 |
 | `q` / `Esc` | 返回上一层；家族层退出 |
 | `Q` | 直接退出 |
+
+---
+
+## 设置页（`s`）
+
+按 `s` 打开，↑↓ 选、Enter 执行、`s`/Esc 返回：
+
+| 项 | 行为 |
+|---|---|
+| 手动更新索引 | 先进「索引来源设置页」（同下一节） |
+| 下载源 | 进子菜单三选一：**镜像源**（hf-mirror.com）／**官方源**（huggingface.co）／**自动**（跟随 catalog 的 endpoint，失败换另一个源重试）。选中后写进 `config.toml` 的 `download_base`，本次也立即生效 |
+| 打开项目仓库 / 索引仓库 / 作者主页 | 系统浏览器打开 |
+
+设置页底部提示行会列出当前生效的下载源。
 
 ---
 
@@ -346,6 +361,17 @@ ggufmm            # 或 ggufmm tui
 * 输入态下 `j` / `k` / `q` 是链接里的普通字符，切回默认源用方向键 `↑`
 * 离线模式（`--offline`）不开放这个页，直接提示「未发起索引更新」
 * `Enter` 后进入独立进度页（同上一节）
+* 页面里会列两行可选链接（供填「自定义链接」用）：
+  * 镜像 `catalog-YYYYMMDD`：`.../releases/latest/download/catalog.json`（默认源）
+  * 官方 `catalog-hf-YYYYMMDD`：同一路径只是 tag 带 `-hf` 后缀；
+    直链形如 `.../releases/download/catalog-hf-YYYYMMDD/catalog.json`
+
+### 默认源失败会自动换最近资产
+
+默认源指向 `releases/latest/download/catalog.json`（latest 可能指向任一 flavor，
+也可能被坏资产 404）。失败时会用 GitHub API 列出最近 8 个 `catalog*` Release，
+各取 `catalog.json` 逐个重试（最多 4 个，界面上显示「换最近资产重试 2/5…」）。
+都失败才退到旧缓存 / 种子。
 
 ---
 
@@ -375,12 +401,27 @@ ggufmm            # 或 ggufmm tui
 
 | 选项 | 说明 |
 |---|---|
-| 默认源 | 按清单拼 `resolve` 直链 |
+| 默认源 | 按清单拼 `resolve` 直链（base = 下载源，见下一节）；主源失败会自动换备选源重试 |
 | 自定义直链 | 手填 `http://` / `https://` 直链，仅限单文件 |
 
 自定义直链**不比对清单体积与 sha256**（换镜像、换量化、别人分享的直链都可能对不上），
 但仍校验 GGUF 文件头；落盘名按清单取，保证本地库能认出来。
 批量多选时只允许默认源，填了自定义直链会被拦下并说明。
+
+填「自定义直链」时页面底部会显示可填的格式与例子：
+`<源>/<owner>/<repo>/resolve/main/<文件路径>`（源 = `https://hf-mirror.com` 或
+`https://huggingface.co`），当前文件会直接拼出示例。
+
+### 默认源会换备选源重试
+
+下载源模式为「自动」（`download_base` 空）时，默认源的候选 base 是
+**[主源] + [另一个]**：主源失败（非取消）会自动换另一个再试：
+
+* 主源 = catalog 的 `endpoint`（hf-mirror 或 huggingface.co），缺则 `hf-mirror.com`
+* 备选 = `huggingface.co` ↔ `hf-mirror.com` 之中不是主源的那个
+
+在设置页把下载源钉成「镜像源」或「官方源」时只有一个 base，不换。
+（`Downloader.base_urls` 这个列表；取消时不会换源重试。）
 
 ### 取消是立即的
 
@@ -549,9 +590,12 @@ cache_dir = "~/.cache/ggufmm"
 catalog_url = "https://github.com/ddtftx1/gguf-catalog/releases/latest/download/catalog.json"
 cache_ttl_days = 7
 
-# 模型文件下载源（resolve 直链的 base）。留空 = 跟随 catalog 的 endpoint。
-# 国内默认 hf-mirror.com；直连用 https://huggingface.co
+# 模型文件下载源（resolve 直链的 base，默认源用）。
+#   留空 -> 自动：跟随 catalog 的 endpoint（缺则 hf-mirror.com），失败换另一个源重试
+#   mirror / official  -> 也可以直接写这两个预设名（设置页里切换就是写 URL）
 download_base = ""
+# download_base = "mirror"    # -> https://hf-mirror.com
+# download_base = "official"  # -> https://huggingface.co
 
 verify_mode = "quick"        # quick | strict
 

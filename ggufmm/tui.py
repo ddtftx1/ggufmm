@@ -28,7 +28,7 @@ from typing import Callable
 from .catindex import IndexBuildCancelled
 from .catalog_store import (CatalogError, CatalogStore, FetchResult,
                             purge_catalog_partial)
-from .config import Config
+from .config import DOWNLOAD_SOURCES, Config, save_download_base
 from .download import (Downloader, DownloadTask, download_url,
                        STATUS_CANCELLED, STATUS_FAILED, STATUS_PENDING,
                        STATUS_SKIPPED, STATUS_VERIFIED)
@@ -99,6 +99,8 @@ def settings_items() -> list[tuple[str, str, str]]:
     items: list[tuple[str, str, str]] = [
         ("refresh", "手动更新索引",
          "先选来源（默认源/自定义链接），再拉 catalog.json"),
+        ("download_source", "下载源",
+         "镜像源 / 官方源 / 自动（切换后写进 config.toml 的 download_base）"),
     ]
     for name, url in LINKS:
         items.append(("link", f"打开{name}", url))
@@ -233,6 +235,10 @@ class App:
         #: 设置页（s 打开）：手动更新索引 + 打开仓库/作者主页
         self.show_settings = False
         self.settings_cursor = 0
+        #: 设置页里「下载源」子菜单（镜像源 / 官方源 / 自动）
+        self.dlsrc_pick = False
+        self.dlsrc_rows: list[tuple[str, str, str]] = []
+        self.dlsrc_cursor = 0
         #: 主循环看到它就先重画再阻塞刷新，避免界面看着像卡死
         self.pending_refresh = False
         self.show_help = False
@@ -536,6 +542,8 @@ class App:
             # 先进来源设置页（默认源 / 自定义链接），Enter 后才联网
             self.show_settings = False
             self.open_index_setup()
+        elif kind == "download_source":
+            self.open_download_source_pick()
         elif kind == "link":
             _ok, msg = open_url(arg)
             self.status = msg
@@ -803,6 +811,13 @@ class App:
         self.idx_url = ""
         self.status = "索引来源：Enter 开始，可改用自定义链接"
 
+    def custom_index_hints(self) -> list[str]:
+        """自定义索引链接可以填什么：镜像/官方两个 flavor 的 catalog.json。"""
+        return [
+            "可填：镜像 catalog catalog-YYYYMMDD（releases/latest/download/catalog.json）",
+            "可填：官方 catalog-hf-YYYYMMDD 的 catalog.json（同路径名，标签带 -hf 后缀）",
+        ]
+
     def close_index_setup(self) -> None:
         self.idx_setup = False
         self.idx_sel = 0
@@ -824,10 +839,80 @@ class App:
         self.start_catalog_refresh(url=url)
 
     # ------------------------------------------------------ 下载设置页
+    # ------------------------------------------------------ 下载源（设置页）
+    def download_source_mode(self) -> str:
+        """当前下载源模式：mirror / official / auto（config.download_base 空=自动）。"""
+        b = str(getattr(self.cfg, "download_base", "") or "").strip()
+        if not b:
+            return "auto"
+        return "official" if "huggingface" in b else (
+            "mirror" if "hf-mirror" in b else b)
+
+    def download_source_rows(self) -> list[tuple[str, str, str]]:
+        """设置页「下载源」子菜单的三行：(key, 标签, 说明)。"""
+        mode = self.download_source_mode()
+        return [
+            ("mirror", "镜像源",
+             "https://hf-mirror.com" + ("  ← 当前" if mode == "mirror" else "")),
+            ("official", "官方源",
+             "https://huggingface.co" + ("  ← 当前" if mode == "official" else "")),
+            ("auto", "自动",
+             "跟随 catalog 的 endpoint，失败换另一个源重试"
+             + ("  ← 当前" if mode == "auto" else "")),
+        ]
+
+    def open_download_source_pick(self) -> None:
+        """设置页 Enter 在「下载源」项：打开三选一子菜单。"""
+        self.dlsrc_rows = self.download_source_rows()
+        cur = self.download_source_mode()
+        self.dlsrc_cursor = 0
+        for i, (k, _l, _d) in enumerate(self.dlsrc_rows):
+            if k == cur:
+                self.dlsrc_cursor = i
+                break
+        self.dlsrc_pick = True
+        self.status = "下载源：↑↓选  Enter确定  Esc返回"
+
+    def close_download_source_pick(self) -> None:
+        self.dlsrc_pick = False
+        self.dlsrc_rows = []
+        self.dlsrc_cursor = 0
+        self.swallow = 1
+
+    def apply_download_source(self) -> None:
+        """子菜单 Enter：把选中的源写进 config.toml，并立刻用在当前进程。"""
+        if not self.dlsrc_rows:
+            self.close_download_source_pick()
+            return
+        key, label, _desc = self.dlsrc_rows[self.dlsrc_cursor]
+        url = ""
+        for k, _n, u in DOWNLOAD_SOURCES:
+            if k == key:
+                url = u
+                break
+        ok = save_download_base(self.cfg.config_dir, url)
+        self.cfg.download_base = url
+        self.close_download_source_pick()
+        eff = url or "自动（跟随 catalog 的 endpoint）"
+        if ok:
+            self.status = f"下载源已设为 {label}（{eff}）"
+        else:
+            self.status = f"下载源已设为 {label}，但写入 config.toml 失败（本次仍生效）"
+
     def download_base(self) -> str:
         """下载源：config.download_base → catalog.endpoint → hf-mirror。"""
         from .download import resolve_download_base
         return resolve_download_base(self.cfg, self.catalog)
+
+    def custom_download_hints(self) -> list[str]:
+        """下载设置页里「自定义直链」可以填什么。"""
+        out = ["可填 HF 直链：<源>/<owner>/<repo>/resolve/main/<文件路径>",
+               "  镜像 https://hf-mirror.com ／ 官方 https://huggingface.co"]
+        if self.dl_targets:
+            repo, f = self.dl_targets[0]
+            out.append("例：%s/%s/resolve/main/%s"
+                       % (self.download_base(), repo, f.path))
+        return out
 
     def default_download_url(self, repo_id: str, f: CatalogFile) -> str:
         """默认直链：与 Downloader 的 base_url 一致。"""
@@ -1329,6 +1414,14 @@ def draw(stdscr: curses.window, app: App) -> None:
             pass
         return
 
+    if getattr(app, "dlsrc_pick", False):
+        _draw_dlsrc_pick(stdscr, h, w, app)
+        try:
+            stdscr.refresh()
+        except curses.error:
+            pass
+        return
+
     if getattr(app, "show_settings", False):
         _draw_settings(stdscr, h, w, app)
         try:
@@ -1616,6 +1709,12 @@ def _draw_index_setup(stdscr: curses.window, h: int, w: int, app: App) -> None:
             tip = "支持 http/https；指向 catalog.json 或其等价 json"
             _add(stdscr, y, 2, truncate(tip, usable - 2), usable - 2, curses.A_DIM)
             y += 1
+        for link in app.custom_index_hints():
+            if y >= h - 2:
+                break
+            _add(stdscr, y, 4, truncate(link, usable - 4), usable - 4,
+                 curses.A_DIM)
+            y += 1
 
     if app.status and y < h - 1:
         _add(stdscr, h - 2, 0, pad(truncate(app.status, usable), usable),
@@ -1684,6 +1783,12 @@ def _draw_download_setup(stdscr: curses.window, h: int, w: int, app: App) -> Non
             tip = ("支持 http/https 直链；不比对清单体积与 sha256，"
                    "仍校验 GGUF 文件头")
             _add(stdscr, y, 2, truncate(tip, usable - 2), usable - 2, curses.A_DIM)
+            y += 1
+        for hint in app.custom_download_hints():
+            if y >= h - 2:
+                break
+            _add(stdscr, y, 4, truncate(hint, usable - 4), usable - 4,
+                 curses.A_DIM)
             y += 1
 
     if app.status and y < h - 1:
@@ -1862,6 +1967,46 @@ def _draw_picker(stdscr: curses.window, h: int, w: int, app: App) -> None:
          curses.A_REVERSE)
 
 
+def _draw_dlsrc_pick(stdscr: curses.window, h: int, w: int, app: App) -> None:
+    """设置页 → 下载源子菜单：镜像源 / 官方源 / 自动。"""
+    usable = w - 1
+    _add(stdscr, 0, 0, pad("设置 › 下载源", usable), usable,
+         curses.A_BOLD | curses.A_REVERSE)
+
+    rows = app.dlsrc_rows
+    y = 2
+    if y < h - 2:
+        _add(stdscr, y, 0, truncate("默认源（resolve 直链）用哪个 base：", usable),
+             usable, curses.A_BOLD)
+        y += 2
+    for i, (key, label, desc) in enumerate(rows):
+        if y >= h - 2:
+            break
+        selected = (i == app.dlsrc_cursor)
+        mark = "» " if selected else "  "
+        left = f"{mark}{label}"
+        avail = max(4, usable - text_width(left) - 2)
+        line = two_col(left, truncate(desc, avail), usable)
+        _add(stdscr, y, 0, pad(line, usable), usable,
+             curses.A_REVERSE if selected else curses.A_NORMAL)
+        y += 1
+
+    y += 1
+    for tip in ("切换后写进 config.toml 的 download_base",
+                "镜像源 = hf-mirror.com（国内）；官方源 = huggingface.co；",
+                "自动 = 跟随 catalog 的 endpoint，主源失败换另一个源重试"):
+        if y >= h - 2:
+            break
+        _add(stdscr, y, 2, truncate(tip, usable - 2), usable - 2, curses.A_DIM)
+        y += 1
+
+    if app.status and y < h - 1:
+        _add(stdscr, h - 2, 0, pad(truncate(app.status, usable), usable),
+             usable, curses.A_DIM)
+    _add(stdscr, h - 1, 0, pad(" ↑↓选择  Enter确定  Esc返回", usable), usable,
+         curses.A_REVERSE)
+
+
 def _draw_settings(stdscr: curses.window, h: int, w: int, app: App) -> None:
     """设置页：手动更新索引 + 仓库/主页外链，下面列出当前索引与目录信息。"""
     usable = w - 1
@@ -1875,6 +2020,12 @@ def _draw_settings(stdscr: curses.window, h: int, w: int, app: App) -> None:
             break
         selected = (i == app.settings_cursor)
         mark = "» " if selected else "  "
+        if _kind == "download_source":
+            mode = app.download_source_mode()
+            cur = {"mirror": "镜像源 hf-mirror.com",
+                   "official": "官方源 huggingface.co",
+                   "auto": "自动（跟随 catalog endpoint）"}.get(mode, mode)
+            arg = cur + "   Enter切换"
         left = f"{mark}{label}"
         avail = max(4, usable - text_width(left) - 2)
         line = two_col(left, truncate(arg, avail), usable)
@@ -1889,6 +2040,8 @@ def _draw_settings(stdscr: curses.window, h: int, w: int, app: App) -> None:
     if app.catalog.generated_at:
         info.append(f"索引生成  {app.catalog.generated_at}")
     info.append(f"索引地址  {app.cfg.catalog_url}")
+    from .download import resolve_download_base
+    info.append(f"下载源    {resolve_download_base(app.cfg, app.catalog)}")
     info.append(f"模型目录  {app.cfg.model_dir}")
     info.append(f"缓存目录  {app.cfg.cache_dir}")
 
@@ -2068,6 +2221,19 @@ def _handle_key(app: App, ch: int) -> bool:
         # 下载中不响应导航，防止状态错乱
         if ch == ord("?"):
             app.show_help = True
+        return True
+
+    # ---- 设置页 › 下载源子菜单 ----
+    if getattr(app, "dlsrc_pick", False):
+        if ch in (curses.KEY_UP, ord("k")):
+            app.dlsrc_cursor = max(0, app.dlsrc_cursor - 1)
+        elif ch in (curses.KEY_DOWN, ord("j")):
+            app.dlsrc_cursor = min(len(app.dlsrc_rows) - 1, app.dlsrc_cursor + 1)
+        elif ch in (10, 13, curses.KEY_ENTER, curses.KEY_RIGHT, ord("l")):
+            app.apply_download_source()
+        elif ch in (27, ord("q"), ord("Q")):
+            app.close_download_source_pick()
+            app.status = "已取消切换下载源"
         return True
 
     # ---- 设置页 ----

@@ -366,6 +366,46 @@ def _file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+#: 默认 catalog 地址指向 Releases 的 latest 重定向。latest 可能指向任一 flavor
+#: （镜像 catalog-YYYYMMDD ／ 官方 catalog-hf-YYYYMMDD），也可能被某个坏资产 404。
+#: 失败时用 GitHub API 列出最近几次 Release，逐个试它们的 catalog.json。
+RELEASES_API = "https://api.github.com/repos/ddtftx1/gguf-catalog/releases?per_page=8"
+RELEASE_DL = ("https://github.com/ddtftx1/gguf-catalog/releases/download/"
+              "%s/catalog.json")
+
+
+def recent_catalog_urls(limit: int = 4) -> list[str]:
+    """最近几次 catalog-* Release 的 catalog.json 下载地址（新的在前）。
+
+    只看 catalog 开头、带 catalog.json 资产的 Release；拿不到就返回 []。
+    """
+    import urllib.request
+    try:
+        req = urllib.request.Request(RELEASES_API, headers={
+            "User-Agent": "ggufmm", "Accept": "application/vnd.github+json"})
+        with urllib.request.urlopen(req, timeout=15) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except Exception as exc:  # noqa: BLE001 网络问题一律当作「拿不到」
+        log.debug("列 Releases 失败：%s", exc)
+        return []
+    out: list[str] = []
+    if not isinstance(data, list):
+        return []
+    for rel in data:
+        if not isinstance(rel, dict):
+            continue
+        tag = str(rel.get("tag_name") or "")
+        if not tag.startswith("catalog"):
+            continue
+        assets = rel.get("assets") or []
+        if any(isinstance(a, dict) and a.get("name") == "catalog.json"
+               for a in assets):
+            out.append(RELEASE_DL % tag)
+            if len(out) >= limit:
+                break
+    return out
+
+
 class CatalogStore:
     def __init__(self, cfg: Config, http: HttpClient | None = None) -> None:
         self.cfg = cfg
@@ -450,6 +490,31 @@ class CatalogStore:
                       progress: Callable[[dict], None] | None = None,
                       url: str | None = None):
         url = url or self.cfg.catalog_url
+        # 默认地址（没传自定义 url）失败时：换最近几次 Release 的资产再试。
+        tried: list[str] = []
+        candidates = [url]
+        if not url or url == self.cfg.catalog_url:
+            for u in recent_catalog_urls():
+                if u not in candidates:
+                    candidates.append(u)
+        last_exc: Exception | None = None
+        for i, u in enumerate(candidates):
+            try:
+                return self._fetch_remote_once(u, status=status, progress=progress)
+            except (HttpError, ValueError, OSError) as exc:
+                last_exc = exc
+                tried.append(u)
+                if i + 1 < len(candidates):
+                    log.warning("catalog 拉取失败（%s），换下一个资产：%s", exc, u)
+                    if status:
+                        status(f"远程失败，换最近资产重试（{i + 2}/{len(candidates)}）…")
+        if last_exc is not None:
+            raise last_exc
+        raise ValueError("没有可用的 catalog 地址")
+
+    def _fetch_remote_once(self, url: str,
+                           status: Callable[[str], None] | None = None,
+                           progress: Callable[[dict], None] | None = None):
         log.info("GET %s", url)
         streamer = getattr(self.http, "download_file", None)
         if callable(streamer):

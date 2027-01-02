@@ -2,6 +2,57 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.5.4] — 2027-01-02
+
+**下载源：设置页里可切镜像/官方/自动；默认源失败自动换备选；catalog 默认地址失败换最近资产。**
+
+### 一、设置页多一个「下载源」子菜单
+
+按 `s` → 选中「下载源」→ Enter 进三项子菜单（当前那个会标「← 当前」）：
+
+| 项 | 写的 download_base | 含义 |
+|---|---|---|
+| 镜像源 | `https://hf-mirror.com` | 默认源 resolve 直链只用 hf-mirror |
+| 官方源 | `https://huggingface.co` | 只用 huggingface.co |
+| 自动 | ``（空） | 跟随 catalog.endpoint，失败换另一个源 |
+
+选完立刻写回 `config.toml`（`save_download_base`，其它行原样保留）并马上生效；
+状态行提示「下载源已设为 …」。设置页底部信息多一行 `下载源 <当前 base>`。
+
+`config.toml` 的 `download_base` 现在也接受预设名 `mirror` / `official`
+（`load_config` 里会换成 URL）。
+
+### 二、默认源失败自动换备选源重试
+
+`download_bases(cfg, catalog)`：
+
+* `download_base` 非空（钉了镜像/官方）→ **只有一个 base**，不换
+* 空（自动）→ `[catalog.endpoint 或 hf-mirror, 另一个源]`（hf-mirror ↔ huggingface.co）
+
+`Downloader.base_urls` 存这个列表；`fetch()` 默认源（没给自定义直链）失败且**未取消**时，
+换下一个 base 再下（`task.detail` 会先提示「主源失败，换备选源重试（…）」）。自定义直链不参与。
+
+### 三、catalog 默认地址失败 → 换最近几次 Release 的资产
+
+`CatalogStore._fetch_remote`：默认 `catalog_url` 拉取失败时，调 GitHub API
+（`releases?per_page=8`）取最近 `catalog*` Release，逐个换它们的 `catalog.json`
+重试（最多 4 个），状态显示「远程失败，换最近资产重试（2/5）…」。
+全部失败才退到旧缓存/种子。自定义 url 不参与。
+
+### 四、页面提示
+
+* 索引来源页 →「自定义链接」下面列两行可选链接：镜像 `catalog-*` / 官方
+  `catalog-hf-*`（同一路径，tag 带 -hf）。
+* 下载设置页 →「自定义直链」下面列出可填格式
+  `<源>/<owner>/<repo>/resolve/main/<文件路径>` + 当前文件的例子。
+
+### 测试
+
+新增 `tests/test_v054_download_source.py`（38 项）：download_bases 各模式、
+Downloader.base_urls、设置页子菜单切换写 config.toml、_norm/save、
+404 主源→备源成功、取消不换源。修改 `test_settings.py`（设置页 5 项）。
+全部 23 套通过。
+
 ## [0.5.3] — 2027-01-02
 
 **搜索后按返回先关搜索；下载源可配；catalog 分片快路径。**

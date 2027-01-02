@@ -27,6 +27,12 @@ DEFAULT_CATALOG_URL = (
 #: 国外/直连用户可在 config.toml 里改成 https://huggingface.co
 DEFAULT_DOWNLOAD_BASE = "https://hf-mirror.com"
 
+#: 下载源的两个预设（设置页里可一键切换，写进 config.toml 的 download_base）
+DOWNLOAD_SOURCES = (
+    ("mirror", "镜像源", "https://hf-mirror.com"),
+    ("official", "官方源", "https://huggingface.co"),
+)
+
 PACKAGE_DIR = Path(__file__).resolve().parent
 #: 内置种子（断网也能打开 TUI）
 SEED_CATALOG_PATH = PACKAGE_DIR / "data" / "seed_catalog.json"
@@ -122,6 +128,54 @@ def _load_raw(path: Path) -> dict[str, Any]:
     )
 
 
+#: config.toml 里可能写预设名（mirror / official）或直写 URL
+_DOWNLOAD_PRESETS = {k: url for k, _name, url in DOWNLOAD_SOURCES}
+
+
+def _norm_download_base(value: Any) -> str:
+    """把 download_base 归一成 URL；预设名（mirror/official）改成对应 URL。"""
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    low = text.lower()
+    if low in _DOWNLOAD_PRESETS:
+        return _DOWNLOAD_PRESETS[low]
+    return text.rstrip("/")
+
+
+def save_download_base(config_dir: Path, url: str) -> bool:
+    """把 download_base 写回 config.toml（设置页切换下载源用）。
+
+    没有 config.toml 就新建一个只带 download_base 的；已有就只改/加这一行，
+    其它行原样保留。返回是否成功。
+    """
+    path = Path(config_dir) / DEFAULT_CONFIG_NAME
+    url = str(url or "").strip()
+    line = 'download_base = "%s"' % url
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.exists():
+            lines = path.read_text(encoding="utf-8").splitlines()
+            out = []
+            done = False
+            for ln in lines:
+                stripped = ln.split("#", 1)[0].strip()
+                if stripped.startswith("download_base"):
+                    if not done:
+                        out.append(line)
+                        done = True
+                    continue
+                out.append(ln)
+            if not done:
+                out.append(line)
+            path.write_text("\n".join(out) + "\n", encoding="utf-8")
+        else:
+            path.write_text(line + "\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
+
+
 def _as_int(raw: Any, key: str, default: int) -> int:
     if raw is None:
         return default
@@ -163,7 +217,7 @@ def load_config(explicit_path: str | os.PathLike[str] | None = None,
 
     cfg = Config(
         catalog_url=str(raw.get("catalog_url") or DEFAULT_CATALOG_URL),
-        download_base=str(raw.get("download_base") or ""),
+        download_base=_norm_download_base(raw.get("download_base")),
         cache_ttl_days=_as_float(raw.get("cache_ttl_days"), "cache_ttl_days", 7.0),
         verify_mode=str(raw.get("verify_mode") or "quick").lower(),
         http_timeout=_as_float(raw.get("http_timeout"), "http_timeout", 30.0),
@@ -187,7 +241,7 @@ def load_config(explicit_path: str | os.PathLike[str] | None = None,
     if env.get("GGUFMM_CATALOG_URL"):
         cfg.catalog_url = env["GGUFMM_CATALOG_URL"]
     if env.get("GGUFMM_DOWNLOAD_BASE"):
-        cfg.download_base = env["GGUFMM_DOWNLOAD_BASE"]
+        cfg.download_base = _norm_download_base(env["GGUFMM_DOWNLOAD_BASE"])
     if env.get("GGUFMM_TTL_DAYS"):
         cfg.cache_ttl_days = float(env["GGUFMM_TTL_DAYS"])
     if env.get("GGUFMM_VERIFY_MODE"):

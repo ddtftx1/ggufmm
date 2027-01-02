@@ -93,6 +93,9 @@ jobs:
       - name: 搜索返回 / 下载源 / 分片快路径
         run: python tests/test_v053_search_base.py
 
+      - name: 下载源切换 / 主源失败换备源
+        run: python tests/test_v054_download_source.py
+
       - name: 取消立即生效 + 自动清理
         run: python tests/test_cancel_fast.py
       - name: lmarun 参数合规

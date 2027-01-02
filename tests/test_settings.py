@@ -54,10 +54,11 @@ def make_app():
 # ---------------------------------------------------------------- A
 print("--- A. settings_items 结构 ---")
 items = settings_items()
-check("共 4 项（1 refresh + 3 link）", len(items) == 4, str(items))
+check("共 5 项（1 refresh + 1 download_source + 3 link）", len(items) == 5, str(items))
 check("首项是 refresh", items[0][0] == "refresh", str(items[0]))
-check("其余都是 link", all(k == "link" for k, _, _ in items[1:]), str(items))
-urls = [a for _, _, a in items[1:]]
+check("第 2 项是 download_source", items[1][0] == "download_source", str(items[1]))
+check("其余都是 link", all(k == "link" for k, _, _ in items[2:]), str(items))
+urls = [a for _, _, a in items[2:]]
 check("含项目仓库 URL", about.PROJECT_URL in urls, str(urls))
 check("含索引仓库 URL", about.CATALOG_REPO_URL in urls, str(urls))
 check("含作者主页 URL", about.AUTHOR_URL in urls, str(urls))
@@ -77,7 +78,7 @@ check("状态提示选来源", "来源" in app.status, app.status)
 
 app = make_app()
 app.show_settings = True
-app.settings_cursor = 1
+app.settings_cursor = 2
 called: list[str] = []
 
 

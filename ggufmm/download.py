@@ -110,6 +110,23 @@ def resolve_download_base(cfg, catalog=None) -> str:
     return "https://hf-mirror.com"
 
 
+def download_bases(cfg, catalog=None) -> list[str]:
+    """默认源的全部候选 base（第一个为主，其余是失败后自动重试的备选）。
+
+    * cfg.download_base 非空（用户在设置页/配置里钉了镜像或官方）→ 只用它。
+    * cfg.download_base 空（自动）→ 主源跟 catalog.endpoint（缺则 hf-mirror），
+      失败时自动换成另一个（hf-mirror ↔ huggingface.co）再试。
+    """
+    primary = resolve_download_base(cfg, catalog)
+    if str(getattr(cfg, "download_base", "") or "").strip():
+        return [primary]
+    other = ("https://huggingface.co" if "hf-mirror" in primary
+             else "https://hf-mirror.com")
+    if other.rstrip("/") == primary:
+        return [primary]
+    return [primary, other]
+
+
 class Downloader:
     def __init__(self, cfg: Config, http: HttpClient | None = None,
                  verify_mode: str | None = None,
@@ -119,7 +136,15 @@ class Downloader:
         self.http = http or HttpClient(cfg.user_agent, cfg.http_timeout, cfg.max_retries)
         self.verify_mode = verify_mode or cfg.verify_mode
         # base_url 传 None 才用 cfg → 保持测试里显式传 base_url 的行为
-        self.base_url = base_url or str(getattr(cfg, "download_base", "") or "").rstrip("/") or "https://hf-mirror.com"
+        self.base_url = (base_url
+                         or str(getattr(cfg, "download_base", "") or "").rstrip("/")
+                         or "https://hf-mirror.com")
+        #: 失败时可自动重试的备选 base（下载源模式 auto 时才 > 1 个）
+        self.base_urls = [self.base_url]
+        for b in download_bases(cfg, None):
+            b = str(b or "").rstrip("/")
+            if b and b not in self.base_urls:
+                self.base_urls.append(b)
         #: 文件名索引，用来判定是否需要加 owner 前缀消歧
         self.names = names or NameIndex()
 
@@ -226,7 +251,14 @@ class Downloader:
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp.parent.mkdir(parents=True, exist_ok=True)
 
-        src_url = url or download_url(repo_id, f.path, self.base_url)
+        # 默认源（没给 url）时：主源失败自动换备选源再试（auto 模式才有 >1 个）。
+        if url:
+            src_urls = [url]
+        else:
+            src_urls = [download_url(repo_id, f.path, b) for b in self.base_urls]
+            if not src_urls:
+                src_urls = [download_url(repo_id, f.path, self.base_url)]
+        src_url = src_urls[0]
         started = time.monotonic()
         last_tick = [started, 0]
 
@@ -242,16 +274,30 @@ class Downloader:
                 last_tick[1] = done
                 emit()
 
-        # 4. 下载
-        try:
-            log.info("下载 %s → %s（%s）", src_url, tmp.name,
-                     human_size(f.size) if not custom else "自定义直链")
-            self.http.download_file(src_url, tmp,
-                                    expected_size=(None if custom else
-                                                    (f.size or None)),
-                                    progress=on_bytes,
-                                    cancel=cancel)
-        except HttpError as exc:
+        # 4. 下载（主源失败且未取消 → 换备选源再试）
+        exc: HttpError | None = None
+        for _i, src_url in enumerate(src_urls):
+            try:
+                log.info("下载 %s → %s（%s）", src_url, tmp.name,
+                         human_size(f.size) if not custom else "自定义直链")
+                self.http.download_file(src_url, tmp,
+                                        expected_size=(None if custom else
+                                                        (f.size or None)),
+                                        progress=on_bytes,
+                                        cancel=cancel)
+                exc = None
+                break
+            except HttpError as err:
+                exc = err
+                cancelled_now = ((cancel is not None and cancel())
+                                 or "被取消" in str(err))
+                if cancelled_now or _i + 1 >= len(src_urls):
+                    break
+                # 还有备选源：提示一下，继续下一个 base
+                task.detail = f"主源失败，换备选源重试（{err}）"
+                emit()
+                log.warning("下载源失败，换备选：%s（%s）", src_urls[_i + 1], err)
+        if exc is not None:
             task.elapsed = time.monotonic() - started
             was_cancelled = (cancel is not None and cancel()) or "被取消" in str(exc)
             # 分段并行下各块被掏断时，on_bytes 可能还没来得及上报，
