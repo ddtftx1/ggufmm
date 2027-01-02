@@ -2,6 +2,53 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [0.5.2] — 2027-01-02
+
+**修 lmarun 启动模型就秒退：加载了 $PREFIX/lib 里的旧 llama 库。**
+
+### 现象
+
+lmarun 能开、模型列表正常、选中模型按 g 启动 → 只打了命令行就回 shell：
+
+```
+· /data/data/.../llama-cpp/build/bin/llama-cli -m .../qwen2.5-0.5b-instruct-fp16.gguf -c 4096 -t 4 -n 256 --temp 0.7
+
+~ $
+```
+
+没有任何报错。
+
+### 根因
+
+`~/llama-cpp/build/bin/llama-cli` 的 DT_RUNPATH（readelf -d 可看）：
+
+```
+RUNPATH: [/data/data/com.termux/files/usr/bin/../../usr/lib : .../home/llama-cpp/build/bin:]
+```
+
+**`$PREFIX/lib` 在前**。而 Termux 的 llama-cpp 包（12-16 装）在那儿放了
+`libllama-cli-impl.so`、`libllama-server-impl.so`、`libllama.so` 等旧库 —— 运行时
+优先加载了这批旧库，跟 12-27 自编的二进制 ABI 对不上 → **段错误**。
+（`./llama` 更直白：`cannot locate symbol _Z25server_service_create_dirv`，
+该符号只在 build/bin 的新 `libllama-server-impl.so` 里有。）
+
+实测：
+
+* `LD_LIBRARY_PATH=$PWD ./llama-cli --version` ✅ `1.2.0-dev (build 13713, commit db5c03862)`
+* 不带 LD_LIBRARY_PATH → `Segmentation fault`
+* `~/llama-cpp/core`、`build/bin/core` 两个 core 文件（1-1 22:00、1-2 08:49）
+
+### 修法
+
+`tools/lmarun` 的 `_inject_first_prompt` 子进程分支里，execv 前把
+`argv[0]` 所在目录插到 `LD_LIBRARY_PATH` 最前面（**LD_LIBRARY_PATH 优先级高于
+DT_RUNPATH**）。顺带处理了「已有值」「重复插入」两种情况。
+
+### 测试
+
+新增 `tests/test_lmarun_ldpath.py`（8 项）：静态检查 + 假 llama 打印
+`LD_LIBRARY_PATH` 验证顺序/保留/不重复 + 真 llama-cli --version 能跑。
+
 ## [0.5.1] — 2027-01-02
 
 **大目录 TUI：进 4.4 万模型的家族从 5~6 秒降到 0.02s；搜索不再是盲打。**

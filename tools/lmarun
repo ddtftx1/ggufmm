@@ -311,6 +311,21 @@ def _inject_first_prompt(argv: list[str], first: str) -> int:
         except OSError:
             pass
         try:
+            # 把 llama 二进制自己所在目录塞进 LD_LIBRARY_PATH 最前面。
+            #
+            # 为什么必须：llama-cli 的 DT_RUNPATH 长这样：
+            #   [$PREFIX/usr/lib : .../llama-cpp/build/bin]
+            # $PREFIX/lib 在前 —— 而 Termux 的 llama-cpp 包（12-16 装）在那里
+            # 留了一套旧 libllama-cli-impl.so / libllama-server-impl.so。
+            # 自编译的 llama-cli 于是优先加载了旧库，ABI 对不上 → 启动即段错误。
+            # （实测：LD_LIBRARY_PATH=<build/bin> ./llama-cli --version 正常）
+            # LD_LIBRARY_PATH 的优先级高于 DT_RUNPATH，能把它掰回来。
+            exe_dir = os.path.dirname(os.path.abspath(argv[0]))
+            cur = os.environ.get("LD_LIBRARY_PATH", "")
+            parts = [x for x in cur.split(":") if x]
+            parts = [x for x in parts if x != exe_dir]
+            parts.insert(0, exe_dir)
+            os.environ["LD_LIBRARY_PATH"] = ":".join(parts)
             os.execv(argv[0], argv)
         finally:
             os._exit(127)
